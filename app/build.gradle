@@ -1,0 +1,25 @@
+plugins { id 'com.android.application' version '8.5.2' }
+def run = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+android {
+    namespace 'com.motionpdf.app'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.motionpdf.app'
+        minSdk 26
+        targetSdk 34
+        versionCode run
+        versionName "1.0.$run"
+        buildConfigField 'String', 'REPO', "\"${System.getenv('GITHUB_REPOSITORY') ?: ''}\""
+    }
+    buildFeatures { buildConfig true }
+    signingConfigs {
+        release {
+            storeFile file('release.p12')
+            storeType 'PKCS12'
+            storePassword System.getenv('KEYSTORE_PASSWORD')
+            keyAlias 'motion'
+            keyPassword System.getenv('KEYSTORE_PASSWORD')
+        }
+    }
+    buildTypes { release { signingConfig signingConfigs.release } }
+}
