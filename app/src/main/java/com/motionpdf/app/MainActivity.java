@@ -89,6 +89,7 @@ public class MainActivity extends Activity {
         LinearLayout nav = new LinearLayout(this);
         button(nav, "Home", () -> list(0));
         button(nav, "Library", () -> list(1));
+        button(nav, "Saved", () -> list(2));
         root.addView(nav);
         setContentView(root);
         list(0);
@@ -115,6 +116,7 @@ public class MainActivity extends Activity {
         tab = which;
         current = null;
         content.removeAllViews();
+        if (tab == 2) { saved(); return; }
         text(content, tab == 0 ? "Motion Pdf" : "PDF library", 28, INK);
         button(content, "Import PDF", () -> startActivityForResult(
                 new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf"), 1));
@@ -174,6 +176,18 @@ public class MainActivity extends Activity {
         button(bar, "Previous", () -> show(page - 1));
         button(bar, "Next", () -> show(page + 1));
         content.addView(bar);
+        LinearLayout tools = new LinearLayout(this);
+        button(tools, "Bookmark", this::bookmark);
+        button(tools, "Note", this::note);
+        Button mark = button(tools, "Highlight", () -> {});
+        mark.setOnClickListener(v -> {
+            marking = !marking;
+            mark.setText(marking ? "Done" : "Highlight");
+        });
+        button(tools, "Undo", this::undo);
+        content.addView(tools);
+        marking = false;
+        image.setOnTouchListener(this::highlight);
         show(Math.min(getPreferences(0).getInt(f.getName(), 0), pdf.getPageCount() - 1));
     }
 
@@ -210,8 +224,96 @@ public class MainActivity extends Activity {
             Bitmap b = Bitmap.createBitmap(w, Math.max(1, w * p.getHeight() / p.getWidth()), Bitmap.Config.ARGB_8888);
             b.eraseColor(Color.WHITE);
             p.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+            Canvas canvas = new Canvas(b);
+            Paint yellow = new Paint();
+            yellow.setColor(0x66FDE047);
+            for (String h : marks().getString(key("h"), "").split(";")) {
+                if (h.isEmpty()) continue;
+                String[] f = h.split(",");
+                canvas.drawRect(Float.parseFloat(f[0]) * w, Float.parseFloat(f[1]) * b.getHeight(),
+                        Float.parseFloat(f[2]) * w, Float.parseFloat(f[3]) * b.getHeight(), yellow);
+            }
             image.setImageBitmap(b);
         }
+    }
+
+    private SharedPreferences marks() { return getSharedPreferences("marks", 0); }
+
+    private String key(String type) { return type + "|" + current.getName() + "|" + page; }
+
+    private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_SHORT).show(); }
+
+    private void bookmark() {
+        boolean had = marks().contains(key("b"));
+        if (had) marks().edit().remove(key("b")).apply();
+        else marks().edit().putString(key("b"), "Bookmark").apply();
+        toast(had ? "Bookmark removed" : "Page bookmarked");
+    }
+
+    private void note() {
+        String k = key("n");
+        EditText input = new EditText(this);
+        input.setText(marks().getString(k, ""));
+        new AlertDialog.Builder(this).setTitle("Note for page " + (page + 1)).setView(input)
+                .setPositiveButton("Save", (d, i) -> {
+                    String value = input.getText().toString().trim();
+                    if (value.isEmpty()) marks().edit().remove(k).apply();
+                    else marks().edit().putString(k, value).apply();
+                })
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private boolean marking;
+    private final float[] from = new float[2];
+
+    /** Drag on the page while highlighting. Positions are stored as fractions of the page. */
+    private boolean highlight(View v, MotionEvent e) {
+        if (!marking || image.getDrawable() == null) return false;
+        Matrix inverse = new Matrix();
+        image.getImageMatrix().invert(inverse);
+        float[] at = {e.getX(), e.getY()};
+        inverse.mapPoints(at);
+        at[0] = Math.max(0, Math.min(1, at[0] / image.getDrawable().getIntrinsicWidth()));
+        at[1] = Math.max(0, Math.min(1, at[1] / image.getDrawable().getIntrinsicHeight()));
+        if (e.getAction() == MotionEvent.ACTION_DOWN) {
+            from[0] = at[0];
+            from[1] = at[1];
+        } else if (e.getAction() == MotionEvent.ACTION_UP) {
+            String old = marks().getString(key("h"), "");
+            marks().edit().putString(key("h"), old + Math.min(from[0], at[0]) + "," + Math.min(from[1], at[1]) + ","
+                    + Math.max(from[0], at[0]) + "," + Math.max(from[1], at[1]) + ";").apply();
+            show(page);
+        }
+        return true;
+    }
+
+    private void undo() {
+        String old = marks().getString(key("h"), "");
+        if (old.isEmpty()) return;
+        int cut = old.lastIndexOf(';', old.length() - 2);
+        marks().edit().putString(key("h"), old.substring(0, cut + 1)).apply();
+        show(page);
+    }
+
+    private void saved() {
+        text(content, "Bookmarks and notes", 24, INK);
+        LinearLayout rows = column();
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(rows);
+        content.addView(scroll);
+        for (java.util.Map.Entry<String, ?> entry : new java.util.TreeMap<>(marks().getAll()).entrySet()) {
+            String k = entry.getKey();
+            if (k.startsWith("h|")) continue;
+            String name = k.substring(2, k.lastIndexOf('|'));
+            int n = Integer.parseInt(k.substring(k.lastIndexOf('|') + 1));
+            File f = new File(library(), name);
+            if (!f.exists()) continue;
+            text(rows, name + ", page " + (n + 1) + "\n" + entry.getValue(), 16, INK).setOnClickListener(v -> {
+                getPreferences(0).edit().putInt(name, n).apply();
+                open(f);
+            });
+        }
+        if (rows.getChildCount() == 0) text(rows, "Nothing saved yet", 16, 0xFF6B7280);
     }
 
     private void download() {
