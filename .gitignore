@@ -1,4 +1,0 @@
-*.p12
-build/
-.gradle/
-SECRETS.txt
