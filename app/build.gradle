@@ -1,4 +1,4 @@
-plugins { id 'com.android.application' version '8.5.2' }
+
 def run = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
 android {
     namespace 'com.motionpdf.app'
