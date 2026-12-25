@@ -1,0 +1,243 @@
+package com.piash.motionpdf
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+val Indigo = Color(0xFF4F46E5)
+private val light = lightColorScheme(
+    primary = Indigo, onPrimary = Color.White, background = Color(0xFFF8FAFC), surface = Color.White,
+    onBackground = Color(0xFF0F172A), onSurface = Color(0xFF0F172A), onSurfaceVariant = Color(0xFF64748B),
+    outline = Color(0xFFE2E8F0), outlineVariant = Color(0xFFE2E8F0), surfaceVariant = Color(0xFFE2E8F0),
+    secondaryContainer = Color(0xFFE0E7FF), surfaceContainer = Color.White, surfaceContainerLow = Color.White,
+    surfaceContainerHigh = Color.White, surfaceContainerHighest = Color(0xFFF1F5F9)
+)
+private val dark = darkColorScheme(
+    primary = Color(0xFF818CF8), onPrimary = Color(0xFF0B1020), background = Color(0xFF0B1020),
+    surface = Color(0xFF111827), onBackground = Color(0xFFF1F5F9), onSurface = Color(0xFFF1F5F9),
+    onSurfaceVariant = Color(0xFF94A3B8), outline = Color(0xFF334155), outlineVariant = Color(0xFF334155),
+    surfaceVariant = Color(0xFF334155), surfaceContainer = Color(0xFF111827),
+    surfaceContainerLow = Color(0xFF111827), surfaceContainerHigh = Color(0xFF1E293B),
+    surfaceContainerHighest = Color(0xFF1E293B)
+)
+
+val highlightColors = listOf(0xFFFDE047, 0xFF86EFAC, 0xFF93C5FD, 0xFFF9A8D4, 0xFFFDBA74).map { it.toInt() }
+val penColors = listOf(0xFF0F172A, 0xFF2563EB, 0xFFEF4444, 0xFF16A34A, 0xFFF59E0B).map { it.toInt() }
+private val coverColors = listOf(0xFF4F46E5, 0xFF0F766E, 0xFFB45309, 0xFFBE185D, 0xFF334155).map { Color(it) }
+fun cover(id: Long) = coverColors[((id - 1).coerceAtLeast(0) % coverColors.size).toInt()]
+
+@Composable
+fun AppTheme(isDark: Boolean, content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = if (isDark) dark else light,
+        shapes = Shapes(small = RoundedCornerShape(8.dp), medium = RoundedCornerShape(8.dp), large = RoundedCornerShape(16.dp)),
+        content = content
+    )
+}
+
+private fun icon(path: String): ImageVector =
+    ImageVector.Builder(defaultWidth = 22.dp, defaultHeight = 22.dp, viewportWidth = 24f, viewportHeight = 24f)
+        .addPath(
+            pathData = addPathNodes(path), stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f,
+            strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round
+        ).build()
+
+object Icons {
+    val home = icon("M4 11 L12 4 L20 11 V20 H4 Z")
+    val library = icon("M5 4 V20 M10 4 V20 M14 5 L20 19")
+    val notes = icon("M5 3 H19 V21 H5 Z M8 8 H16 M8 12 H16 M8 16 H13")
+    val study = icon("M12 3 A9 9 0 1 0 12.01 3 Z M12 7 V12 L15 14")
+    val profile = icon("M12 4 A4 4 0 1 0 12.01 4 Z M4 21 C4 13 20 13 20 21")
+    val back = icon("M15 5 L8 12 L15 19")
+    val next = icon("M9 5 L16 12 L9 19")
+    val search = icon("M10 4 A6 6 0 1 0 10.01 4 Z M15 15 L20 20")
+    val bookmark = icon("M7 4 H17 V20 L12 16 L7 20 Z")
+    val more = icon("M12 5 V5.1 M12 12 V12.1 M12 19 V19.1")
+    val select = icon("M6 4 L18 12 L12 13 L9 19 Z")
+    val highlight = icon("M7 15 L16 6 L19 9 L10 18 L6 19 Z M5 22 H19")
+    val underline = icon("M7 4 V11 C7 18 17 18 17 11 V4 M5 21 H19")
+    val strike = icon("M4 12 H20 M16 7 C14 3 7 4 8 9 M8 17 C10 21 18 20 16 15")
+    val pen = icon("M5 19 L6 15 L16 5 L19 8 L9 18 Z")
+    val marker = icon("M8 14 L15 4 L20 8 L13 17 Z M8 14 L5 20 L13 17")
+    val eraser = icon("M4 15 L13 6 L20 13 L14 19 H8 Z")
+    val shape = icon("M4 4 H14 V14 H4 Z M15 10 A5 5 0 1 0 15.01 10 Z")
+    val text = icon("M5 5 H19 M12 5 V20")
+    val note = icon("M5 4 H19 V14 L14 20 H5 Z M19 14 H14 V20")
+    val pages = icon("M4 4 H10 V10 H4 Z M14 4 H20 V10 H14 Z M4 14 H10 V20 H4 Z M14 14 H20 V20 H14 Z")
+}
+
+@Composable
+fun Screen(
+    title: String, onBack: (() -> Unit)? = null, scroll: Boolean = true,
+    actions: @Composable RowScope.() -> Unit = {}, content: @Composable ColumnScope.() -> Unit
+) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (onBack != null) Secondary("Back", onClick = onBack)
+            Text(title, Modifier.weight(1f), fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            actions()
+        }
+        val state = rememberScrollState()
+        Column(
+            Modifier.weight(1f).fillMaxWidth().then(if (scroll) Modifier.verticalScroll(state) else Modifier),
+            verticalArrangement = Arrangement.spacedBy(12.dp), content = content
+        )
+    }
+}
+
+@Composable
+fun Primary(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+    Button(onClick, modifier.heightIn(min = 44.dp), enabled = enabled, shape = RoundedCornerShape(8.dp)) {
+        Text(text, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+fun Secondary(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick, modifier.heightIn(min = 44.dp), shape = RoundedCornerShape(8.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface
+        )
+    ) { Text(text, fontWeight = FontWeight.SemiBold, maxLines = 1) }
+}
+
+@Composable
+fun Chips(options: List<String>, selected: String, onSelect: (String) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEach { if (it == selected) Primary(it) { onSelect(it) } else Secondary(it) { onSelect(it) } }
+    }
+}
+
+@Composable
+fun Box8(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp), content = content) }
+}
+
+@Composable
+fun Heading(text: String) = Text(text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+
+@Composable
+fun Muted(text: String, modifier: Modifier = Modifier) =
+    Text(text, modifier, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+@Composable
+fun Bar(value: Float) {
+    Box(Modifier.fillMaxWidth().height(4.dp).background(MaterialTheme.colorScheme.surfaceVariant)) {
+        Box(Modifier.fillMaxWidth(value.coerceIn(0f, 1f)).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
+    }
+}
+
+@Composable
+fun BookRow(color: Color, title: String, subtitle: String, progress: Float, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(44.dp, 58.dp).clip(RoundedCornerShape(4.dp)).background(color))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Muted(subtitle)
+            Bar(progress)
+        }
+    }
+}
+
+@Composable
+fun Setting(label: String, value: String = "", onClick: () -> Unit = {}) {
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 14.dp)) {
+            Text(label, Modifier.weight(1f))
+            Muted(value)
+        }
+        HorizontalDivider()
+    }
+}
+
+@Composable
+fun Empty(title: String, text: String, button: String? = null, onClick: () -> Unit = {}) {
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 64.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        Muted(text)
+        if (button != null) Primary(button, Modifier.fillMaxWidth(), onClick = onClick)
+    }
+}
+
+@Composable
+fun Field(value: String, label: String, onChange: (String) -> Unit, lines: Int = 1, number: Boolean = false) {
+    OutlinedTextField(
+        value, onChange, Modifier.fillMaxWidth(), label = { Text(label) }, minLines = lines,
+        singleLine = lines == 1, textStyle = TextStyle(fontSize = 15.sp),
+        keyboardOptions = KeyboardOptions(keyboardType = if (number) KeyboardType.Number else KeyboardType.Text)
+    )
+}
+
+/** A dialog with one or more text fields. */
+@Composable
+fun Ask(title: String, labels: List<String>, initial: List<String> = emptyList(), onDismiss: () -> Unit, onOk: (List<String>) -> Unit) {
+    val values = remember { mutableStateListOf<String>().apply { labels.indices.forEach { add(initial.getOrElse(it) { "" }) } } }
+    AlertDialog(
+        onDismissRequest = onDismiss, title = { Text(title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                labels.forEachIndexed { i, label -> Field(values[i], label, { values[i] = it }) }
+            }
+        },
+        confirmButton = { TextButton({ onOk(values.map { it.trim() }); onDismiss() }) { Text("Save") } },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+fun Choose(title: String, options: List<String>, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss, title = { Text(title) }, confirmButton = {},
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                options.forEach { Setting(it) { onPick(it); onDismiss() } }
+            }
+        }
+    )
+}
+
+@Composable
+fun Confirm(title: String, text: String, ok: String, onDismiss: () -> Unit, onOk: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss, title = { Text(title) }, text = { Text(text) },
+        confirmButton = { TextButton({ onDismiss(); onOk() }) { Text(ok) } },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } }
+    )
+}
