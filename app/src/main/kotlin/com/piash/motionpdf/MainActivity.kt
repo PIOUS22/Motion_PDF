@@ -2,6 +2,7 @@ package com.piash.motionpdf
 
 import android.Manifest
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -26,6 +27,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -46,6 +50,8 @@ sealed interface Route {
     data class Reader(val doc: Long, val page: Int = -1) : Route
     data class NoteEdit(val note: Long, val doc: Long = 0, val page: Int = 0, val draw: Boolean = false, val text: String = "") : Route
     data class Pages(val doc: Long) : Route
+    data class Account(val page: String) : Route
+    data class Admin(val tab: String) : Route
     data class Revise(val deck: String = "") : Route
     data class Assistant(val doc: Long, val page: Int, val prompt: String = "") : Route
 }
@@ -62,6 +68,48 @@ class AppState(val activity: MainActivity) {
     var font by mutableStateOf(prefs.getString("font", "Inter")!!)
     private val histories = HashMap<Long, History>()
     fun history(doc: Long) = histories.getOrPut(doc) { History() }
+
+    /** Set when the password reset link brought the person back. */
+    var resetting by mutableStateOf(false)
+    /** Another account's data is on this phone and must be cleared first. */
+    var switching by mutableStateOf(false)
+    var needsSetup by mutableStateOf<org.json.JSONObject?>(null)
+    var checking by mutableStateOf(false)
+
+    fun signedIn() {
+        val owner = prefs.getString("owner", "")!!
+        if (owner.isNotEmpty() && owner != Cloud.session?.user) switching = true else welcome()
+    }
+
+    /** Loads the profile after sign-in and remembers whose library this is. */
+    fun welcome() {
+        val user = Cloud.session?.user ?: return
+        prefs.edit().putString("owner", user).apply()
+        checking = true
+        tab(Route.Home)
+        activity.lifecycleScope.launch {
+            val profile = withContext(Dispatchers.IO) {
+                runCatching {
+                    Cloud.registerDevice(activity.resources.configuration.smallestScreenWidthDp >= 600, justSignedIn = true)
+                    Cloud.profile().also { cacheProfile(activity, it) }
+                }.getOrNull()
+            }
+            checking = false
+            if (profile != null && !profile.optBoolean("setup_done")) needsSetup = profile
+            changed()
+            sync()
+        }
+    }
+
+    fun sync() {
+        if (Cloud.session == null) return
+        activity.lifecycleScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { cloudCheck(activity, db, activity.resources.configuration.smallestScreenWidthDp >= 600) }
+            }
+            changed()
+        }
+    }
 
     fun changed() { version++ }
     fun go(route: Route) { stack.add(route) }
@@ -89,8 +137,42 @@ class MainActivity : ComponentActivity() {
         openFrom(intent)
     }
 
+    /** The sign-in, confirmation and reset links come back as motionpdf://auth#... */
+    private fun fromLink(uri: Uri) {
+        val values = Uri.parse("x://x?" + (uri.encodedFragment ?: uri.encodedQuery ?: ""))
+        val error = values.getQueryParameter("error_description")
+        if (error != null) return toast(this, error)
+        val access = values.getQueryParameter("access_token") ?: return
+        val refresh = values.getQueryParameter("refresh_token") ?: return
+        val recovery = values.getQueryParameter("type") == "recovery"
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val user = Cloud.user(access)
+                    Session(
+                        access, refresh, System.currentTimeMillis() + 3_000_000, user.getString("id"), user.optString("email"),
+                        user.optJSONObject("app_metadata")?.optString("provider") == "google"
+                    ) to Cloud.totpFactor(user)
+                }
+            }
+            result.onSuccess { (session, factor) ->
+                // a link cannot skip two-step verification
+                if (factor != null && !recovery) toast(this@MainActivity, "Sign in with your password and code")
+                else {
+                    Cloud.use(session)
+                    app.resetting = recovery
+                    app.signedIn()
+                }
+            }.onFailure { toast(this@MainActivity, "That link did not work. Try again") }
+        }
+    }
+
     private fun openFrom(intent: Intent?) {
         val uri = intent?.data ?: return
+        if (uri.scheme == "motionpdf") {
+            if (Cloud.configured) fromLink(uri)
+            return
+        }
         runCatching { importPdf(this, app.db, uri, "", "") }
             .onSuccess { app.changed(); app.go(Route.Reader(it)) }
             .onFailure { toast(this, "This PDF could not be opened") }
@@ -114,6 +196,7 @@ private fun Root(app: AppState) {
     LaunchedEffect(Unit) {
         delay(600)
         splash = false
+        if (!app.checking) app.sync()
         Updater.check(context)
     }
 
@@ -127,6 +210,31 @@ private fun Root(app: AppState) {
                         onboarded = true
                         if (Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
+                    app.switching -> AlertDialog(
+                        onDismissRequest = {},
+                        title = { Text("Different account") },
+                        text = { Text("This phone holds another account's library. Signing in removes it from this phone.") },
+                        confirmButton = {
+                            TextButton({
+                                app.switching = false
+                                app.db.wipe()
+                                pdfDir(context).listFiles()?.forEach { it.delete() }
+                                app.prefs.edit().remove("synced").remove("profile")
+                                    .putString("owner", Cloud.session?.user ?: "").apply()
+                                app.welcome()
+                            }) { Text("Remove and continue") }
+                        },
+                        dismissButton = {
+                            TextButton({
+                                app.switching = false
+                                Cloud.forget()
+                            }) { Text("Cancel") }
+                        }
+                    )
+                    Cloud.configured && Cloud.session == null -> AuthFlow(app)
+                    app.resetting -> NewPassword(app)
+                    app.checking -> Splash()
+                    app.needsSetup != null -> SetupProfile(app, app.needsSetup!!) { app.needsSetup = null; app.changed() }
                     else -> Main(app)
                 }
             }
@@ -174,6 +282,8 @@ private fun Main(app: AppState) {
                     is Route.Revise -> ReviseScreen(app, route.deck)
                     is Route.Assistant -> AssistantScreen(app, route.doc, route.page, route.prompt)
                     Route.Profile -> ProfileScreen(app)
+                    is Route.Account -> AccountScreen(app, route.page)
+                    is Route.Admin -> AdminScreen(app, route.tab)
                     is Route.Pages -> PagesScreen(app, route.doc)
                     Route.Settings -> SettingsScreen(app)
                 }
@@ -181,7 +291,8 @@ private fun Main(app: AppState) {
         }
         // the same screens as in the design have the bottom bar; the reader adds its own when controls show
         val bare = route is Route.Revise || route is Route.Search || route is Route.Assistant ||
-            route is Route.Details || route == Route.Settings || route == Route.Timer || route is Route.Reader || route is Route.Pages
+            route is Route.Details || route == Route.Settings || route == Route.Timer || route is Route.Reader || route is Route.Pages ||
+            route is Route.Admin || (route is Route.Account && route.page == "delete")
         if (!bare) BottomBar(app)
     }
 }
@@ -197,6 +308,7 @@ fun BottomBar(app: AppState) {
         is Route.Reader, Route.Folders, Route.Bookmarks, Route.Highlights -> Route.Library
         is Route.NoteEdit -> Route.Notes
         Route.Flashcards -> Route.Study
+        is Route.Account -> Route.Profile
         else -> app.stack.lastOrNull { r -> tabs.any { it.first == r } }
     }
     HorizontalDivider()

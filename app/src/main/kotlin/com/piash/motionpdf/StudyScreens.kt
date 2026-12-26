@@ -25,6 +25,7 @@ import java.time.format.TextStyle
 import java.util.Locale
 
 fun addCard(app: AppState, deck: String, front: String, back: String, doc: Long = 0, page: Int = 0) {
+    track(app.activity, "Flashcards")
     app.db.insert(
         "cards", "deck" to deck.ifEmpty { "General" }, "front" to front, "back" to back, "doc" to doc,
         "page" to page, "level" to 0, "due" to app.db.today()
@@ -64,7 +65,7 @@ fun StudyScreen(app: AppState) {
         Box8 {
             Heading("Pomodoro")
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                Text("25:00", fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold)
+                Text("%d:00".format(app.prefs.getInt("pomodoro", 25)), fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold)
                 Primary("Start focus") { app.go(Route.Timer) }
             }
         }
@@ -84,9 +85,10 @@ fun StudyScreen(app: AppState) {
 
 @Composable
 fun TimerScreen(app: AppState) {
-    val modes = listOf("Focus 25" to 25, "Break 5" to 5, "Long break 15" to 15)
+    val focus = remember { app.prefs.getInt("pomodoro", 25) }
+    val modes = listOf("Focus $focus" to focus, "Break 5" to 5, "Long break 15" to 15)
     var mode by remember { mutableStateOf(modes[0]) }
-    var left by remember { mutableIntStateOf(25 * 60) }
+    var left by remember { mutableIntStateOf(focus * 60) }
     var running by remember { mutableStateOf(false) }
     var session by remember { mutableIntStateOf(1) }
 

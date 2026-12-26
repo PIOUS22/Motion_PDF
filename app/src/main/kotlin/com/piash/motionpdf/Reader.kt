@@ -103,6 +103,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
     val words = remember(attempt) { PageWords(file) }
     DisposableEffect(words) { onDispose { words.close() } }
     val history = remember { app.history(id) }
+    LaunchedEffect(Unit) { track(context, "PDF reader") }
     val first = remember { (if (startPage >= 0) startPage else doc.lastPage).coerceIn(0, pdf.pages - 1) }
     var continuous by remember { mutableStateOf(app.prefs.getBoolean("continuous", true)) }
     var tint by remember { mutableStateOf(app.prefs.getString("tint", "White")!!) }
@@ -133,6 +134,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
         if (value) scope.launch { list.scrollToItem(page) }
     }
     fun markSelection(s: Selection, type: String, color: Int, comment: String = "") {
+        track(context, "Highlights")
         history.add(app.db, Mark(0, id, s.page, type, color, 0f, s.corners, s.text, comment))
         app.changed()
         selection = null

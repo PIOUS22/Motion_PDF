@@ -28,6 +28,28 @@ The app checks the latest release, notifies you, and installs the update over th
 - Do not rename `release.yml`: its run number is the version number, and a rename restarts it at 1.
 - When database tables change, add the migration in `Db.onUpgrade`.
 
+## Accounts, cloud sync and admin (Supabase)
+
+Without these steps the app builds and works, but with no sign-in screens.
+
+1. Create a free project at supabase.com. Save the database password.
+2. **SQL Editor**: paste all of `supabase/setup.sql` and press Run.
+3. **Authentication > URL Configuration**: add `motionpdf://auth` to Redirect URLs.
+4. Email: Supabase's built-in sender only mails your own team and cannot show a code. Under
+   **Authentication > SMTP Settings** add your own SMTP (for example Brevo's free plan).
+5. **Authentication > Emails > Confirm signup**: put `{{ .Token }}` in the message, for example
+   `Your Motion Pdf code is {{ .Token }}`. Set the email code length to 6 under
+   **Authentication > Providers > Email**.
+6. GitHub repository secrets: `SUPABASE_URL` (Project URL) and `SUPABASE_ANON_KEY` (the anon or
+   publishable key). Never use the service_role or secret key.
+7. Create your account in the app, then run in SQL Editor:
+   `update public.profiles set is_admin = true where email = 'you@example.com';`
+   Sign out and in again to see **Profile > Admin**.
+8. Optional, for Continue with Google: create an OAuth client in Google Cloud and enter it under
+   **Authentication > Providers > Google**.
+
+Free projects pause after about a week without use; restore them from the Supabase dashboard.
+
 ## Study assistant
 
 Needs your own Anthropic API key (Settings > AI settings). API use is billed to you.
@@ -41,7 +63,8 @@ The key stays on the phone and is left out of backups.
 
 ## Not included
 
-- Sync between devices (needs a server; use Backup and restore)
+- Payments (the Upgrade button says Coming soon)
+- Bangla app menus
 - Reading text from scanned pages (OCR)
 - Changing the words already printed in a PDF
 

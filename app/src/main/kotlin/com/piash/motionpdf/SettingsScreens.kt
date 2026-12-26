@@ -20,43 +20,6 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
 @Composable
-fun ProfileScreen(app: AppState) {
-    var editing by remember { mutableStateOf(false) }
-    var about by remember { mutableStateOf(false) }
-    val name = remember(app.version) { app.prefs.getString("name", "Student name")!! }
-    val role = remember(app.version) { app.prefs.getString("role", "University learner")!! }
-    Screen("Profile") {
-        Box8 {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.size(64.dp).clip(CircleShape).background(Indigo), Alignment.Center) {
-                    Text(name.split(' ').take(2).mapNotNull { it.firstOrNull() }.joinToString("").uppercase(), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                }
-                Column {
-                    Heading(name)
-                    Muted(role)
-                }
-            }
-        }
-        Box8 {
-            Setting("Books in library", "${app.db.docs().size}")
-            Setting("Notes", "${app.db.notes().size}")
-            Setting("Study streak", "${app.db.streak()} days")
-        }
-        Secondary("Edit profile", Modifier.fillMaxWidth()) { editing = true }
-        Secondary("Settings", Modifier.fillMaxWidth()) { app.go(Route.Settings) }
-        Secondary("About Motion Pdf", Modifier.fillMaxWidth()) { about = true }
-    }
-    if (editing) Ask("Edit profile", listOf("Name", "About you"), listOf(name, role), { editing = false }) {
-        app.prefs.edit().putString("name", it[0].ifEmpty { name }).putString("role", it[1]).apply()
-        app.changed()
-    }
-    if (about) AlertDialog(
-        onDismissRequest = { about = false }, title = { Text("Motion Pdf ${BuildConfig.VERSION_NAME}") },
-        text = { Text("Read, mark and revise.") }, confirmButton = { TextButton({ about = false }) { Text("Close") } }
-    )
-}
-
-@Composable
 fun SettingsScreen(app: AppState) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()

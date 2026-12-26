@@ -111,6 +111,7 @@ fun AssistantScreen(app: AppState, id: Long, page: Int, initial: String) {
     var busy by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
     var settings by remember { mutableStateOf(false) }
+    var allow by remember { mutableStateOf(false) }
     val hasKey = remember(app.version) { secret(context).getString("key", "")!!.isNotEmpty() }
 
     fun send(label: String, task: String, chapter: Boolean) {
@@ -142,7 +143,8 @@ fun AssistantScreen(app: AppState, id: Long, page: Int, initial: String) {
 
     fun request(label: String, task: String, chapter: Boolean = false) {
         if (busy) return
-        if (!hasKey) settings = true
+        if (!app.prefs.getBoolean("aiData", false)) allow = true
+        else if (!hasKey) settings = true
         else if (app.prefs.getBoolean("aiConfirm", true)) pending = Triple(label, task, chapter)
         else send(label, task, chapter)
     }
@@ -198,4 +200,8 @@ fun AssistantScreen(app: AppState, id: Long, page: Int, initial: String) {
         ) { send(label, task, chapter) }
     }
     if (settings) AiSettings(app) { settings = false }
+    if (allow) Confirm(
+        "Turn on AI data?", "This lets the assistant send pages you ask about to Anthropic. You can turn it off in Privacy Settings.",
+        "Turn on", { allow = false }
+    ) { app.prefs.edit().putBoolean("aiData", true).apply() }
 }

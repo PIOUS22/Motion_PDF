@@ -32,6 +32,15 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         PDFBoxResourceLoader.init(this)
+        Cloud.init(this)
+        // keeps the last crash; it is sent only if the person allows diagnostic data
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                File(filesDir, "crash.txt").writeText("Version ${BuildConfig.VERSION_NAME}\n" + error.stackTraceToString().take(3500))
+            }
+            previous?.uncaughtException(thread, error)
+        }
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel("main", "Updates and revision", NotificationManager.IMPORTANCE_DEFAULT)
         )
@@ -42,8 +51,10 @@ class App : Application() {
     }
 }
 
-fun notify(context: Context, id: Int, title: String, text: String) {
-    if (!context.getSharedPreferences("prefs", 0).getBoolean("notifications", true)) return
+fun notify(context: Context, id: Int, title: String, text: String, kind: String? = null) {
+    val prefs = context.getSharedPreferences("prefs", 0)
+    if (!prefs.getBoolean("notifications", true)) return
+    if (kind != null && !prefs.getBoolean(kind, kind != "n_sync" && kind != "n_news")) return
     val manager = NotificationManagerCompat.from(context)
     if (!manager.areNotificationsEnabled()) return
     val open = PendingIntent.getActivity(
@@ -64,10 +75,35 @@ class CheckWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val prefs = applicationContext.getSharedPreferences("prefs", 0)
         val db = Db(applicationContext)
-        val due = db.cards().count { it.due <= db.today() }
-        if (due > 0 && prefs.getLong("reminded", 0) != db.today()) {
-            notify(applicationContext, 2, "Time to revise", "$due cards are due today")
-            prefs.edit().putLong("reminded", db.today()).apply()
+        val today = db.today()
+        val evening = java.time.LocalTime.now().hour >= 18
+        val day = java.time.LocalDate.now().dayOfWeek
+        val rest = !prefs.getBoolean("weekend", false) && (day == java.time.DayOfWeek.FRIDAY || day == java.time.DayOfWeek.SATURDAY)
+        fun once(key: String, send: () -> Unit) {
+            if (prefs.getLong(key, 0) != today) {
+                send()
+                prefs.edit().putLong(key, today).apply()
+            }
+        }
+        val due = db.cards().count { it.due <= today }
+        if (due > 0 && !rest) once("reminded") {
+            notify(applicationContext, 2, "Time to revise", "$due cards are due today", "n_revision")
+        }
+        val minutes = db.minutes(today)
+        if (minutes >= prefs.getInt("goal", 60)) once("goalMet") {
+            notify(applicationContext, 8, "Daily goal reached", "$minutes minutes today", "n_goal")
+        } else if (evening && !rest && minutes == 0 && db.docs().isNotEmpty()) once("studyReminded") {
+            notify(applicationContext, 9, "Time to study", "You have not read anything today", "n_study")
+        }
+        runCatching {
+            cloudCheck(applicationContext, db, applicationContext.resources.configuration.smallestScreenWidthDp >= 600)
+        }
+        val target = prefs.getString("backupUri", null)
+        if (target != null && prefs.getBoolean("weekly", false) &&
+            System.currentTimeMillis() - prefs.getLong("backedUp", 0) > 7 * 86_400_000L
+        ) runCatching {
+            backup(applicationContext, db, Uri.parse(target))
+            prefs.edit().putLong("backedUp", System.currentTimeMillis()).apply()
         }
         db.close()
         val release = runCatching { newerRelease(BuildConfig.GITHUB_REPO, BuildConfig.VERSION_CODE) }.getOrNull()

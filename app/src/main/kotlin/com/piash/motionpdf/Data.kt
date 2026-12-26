@@ -28,7 +28,7 @@ data class Card(
     val doc: Long, val page: Int, val level: Int, val due: Long, val interval: Int
 )
 
-class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, 2) {
+class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, 3) {
     companion object { const val NAME = "motionpdf.db" }
 
     override fun onConfigure(db: SQLiteDatabase) = db.setForeignKeyConstraintsEnabled(true)
@@ -56,6 +56,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, 2) {
             db.execSQL("ALTER TABLE notes ADD COLUMN drawing TEXT NOT NULL DEFAULT ''")
             db.execSQL("ALTER TABLE cards ADD COLUMN interval INTEGER NOT NULL DEFAULT 0")
         }
+        if (oldVersion < 3) syncSchema().forEach(db::execSQL)
     }
 
     private fun <T> list(sql: String, vararg args: Any, map: (Cursor) -> T): List<T> =
@@ -93,10 +94,55 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, 2) {
 
     fun doc(id: Long): Doc? = docs().firstOrNull { it.id == id }
 
+    /** Removing a PDF from this phone must not erase its highlights from the cloud copy. */
     fun deleteDoc(id: Long) {
+        val start = System.currentTimeMillis() - 1000
+        val uid = uid("docs", id)
         delete("docs", id)
-        writableDatabase.execSQL("UPDATE notes SET doc=0 WHERE doc=$id")
-        writableDatabase.execSQL("UPDATE cards SET doc=0 WHERE doc=$id")
+        writableDatabase.execSQL("DELETE FROM tombstones WHERE kind IN ('highlights','bookmarks') AND t >= $start")
+        // one millisecond older, so the server's copy (which knows the document) wins
+        writableDatabase.execSQL("UPDATE notes SET doc=0, updated=updated-1 WHERE doc=$id")
+        writableDatabase.execSQL("UPDATE cards SET doc=0, updated=updated-1 WHERE doc=$id")
+        if (uid.isNotEmpty()) setTombstone("doc", uid, System.currentTimeMillis())
+    }
+
+    // ---- ids and change times used by cloud sync ----
+
+    private fun text(sql: String, vararg args: Any): String = list(sql, *args) { it.getString(0) }.firstOrNull() ?: ""
+    fun uid(table: String, id: Long): String = text("SELECT uid FROM $table WHERE id=?", id)
+    fun idOf(table: String, uid: String): Long =
+        list("SELECT id FROM $table WHERE uid=?", uid) { it.getLong(0) }.firstOrNull() ?: 0
+    fun updated(table: String, id: Long): Long =
+        list("SELECT updated FROM $table WHERE id=?", id) { it.getLong(0) }.firstOrNull() ?: 0
+
+    fun setDocUid(id: Long, uid: String) {
+        writableDatabase.execSQL("UPDATE docs SET uid=? WHERE id=?", arrayOf(uid, id))
+        writableDatabase.execSQL("DELETE FROM tombstones WHERE kind='doc' AND uid=?", arrayOf(uid))
+    }
+
+    fun tombstones(kind: String): Map<String, Long> =
+        list("SELECT uid, t FROM tombstones WHERE kind=?", kind) { it.getString(0) to it.getLong(1) }.toMap()
+
+    fun setTombstone(kind: String, uid: String, t: Long) =
+        writableDatabase.execSQL("INSERT OR REPLACE INTO tombstones VALUES(?,?,?)", arrayOf(kind, uid, t))
+
+    fun changedSince(time: Long): Int =
+        listOf("docs", "marks", "bookmarks", "notes", "cards").sumOf { number("SELECT COUNT(*) FROM $it WHERE updated>?", time) } +
+            number("SELECT COUNT(*) FROM tombstones WHERE kind<>'doc' AND t>?", time)
+
+    fun studyDays(): List<Pair<Long, Int>> = list("SELECT day, seconds FROM study") { it.getLong(0) to it.getInt(1) }
+    fun reads(): List<Triple<Long, Long, Int>> =
+        list("SELECT day, doc, page FROM reads") { Triple(it.getLong(0), it.getLong(1), it.getInt(2)) }
+
+    fun setStudy(day: Long, seconds: Int) {
+        writableDatabase.execSQL("INSERT OR IGNORE INTO study VALUES($day, 0)")
+        writableDatabase.execSQL("UPDATE study SET seconds = MAX(seconds, $seconds) WHERE day = $day")
+    }
+
+    /** Removes everything, used when a different account signs in on this phone. */
+    fun wipe() {
+        listOf("docs", "marks", "bookmarks", "notes", "cards", "folders", "study", "reads", "pagetext", "tombstones")
+            .forEach { writableDatabase.execSQL("DELETE FROM $it") }
     }
 
     fun marks(doc: Long? = null): List<Mark> =
@@ -147,8 +193,8 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, 2) {
         db.execSQL("UPDATE study SET seconds = seconds + $seconds WHERE day = ${today()}")
     }
 
-    fun addRead(doc: Long, page: Int) =
-        writableDatabase.execSQL("INSERT OR IGNORE INTO reads VALUES(${today()}, $doc, $page)")
+    fun addRead(doc: Long, page: Int, day: Long = today()) =
+        writableDatabase.execSQL("INSERT OR IGNORE INTO reads VALUES($day, $doc, $page)")
 
     fun minutes(day: Long): Int = number("SELECT seconds FROM study WHERE day=?", day) / 60
     fun secondsSince(day: Long): Int = number("SELECT IFNULL(SUM(seconds),0) FROM study WHERE day>=?", day)
@@ -175,4 +221,31 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, 2) {
             db.endTransaction()
         }
     }
+}
+
+/** Version 3: permanent ids, change times and a record of deletions, kept by the database itself. */
+fun syncSchema(): List<String> {
+    val now = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
+    val random = "lower(hex(randomblob(16)))"
+    val out = mutableListOf("CREATE TABLE tombstones(kind TEXT, uid TEXT, t INTEGER, PRIMARY KEY(kind, uid))")
+    for (table in listOf("docs", "marks", "bookmarks", "notes", "cards")) {
+        out += "ALTER TABLE $table ADD COLUMN uid TEXT NOT NULL DEFAULT ''"
+        if (table != "notes") out += "ALTER TABLE $table ADD COLUMN updated INTEGER NOT NULL DEFAULT 0" // notes have it already
+    }
+    // a PDF counts as changed only when its details are edited; a new one gives way to the server's copy
+    out += "CREATE TRIGGER docs_changed AFTER UPDATE OF name, subject, folder, favorite ON docs WHEN NEW.updated = OLD.updated " +
+        "BEGIN UPDATE docs SET updated = $now WHERE id = NEW.id; END"
+    for ((table, kind) in listOf("marks" to "highlights", "bookmarks" to "bookmarks", "notes" to "notes", "cards" to "flashcards")) {
+        out += "UPDATE $table SET uid = $random"
+        if (table != "notes") out += "UPDATE $table SET updated = $now"
+        out += "CREATE TRIGGER ${table}_uid AFTER INSERT ON $table WHEN NEW.uid = '' " +
+            "BEGIN UPDATE $table SET uid = $random WHERE id = NEW.id; END"
+        if (table != "notes") out += "CREATE TRIGGER ${table}_new AFTER INSERT ON $table WHEN NEW.updated = 0 " +
+            "BEGIN UPDATE $table SET updated = $now WHERE id = NEW.id; END"
+        out += "CREATE TRIGGER ${table}_changed AFTER UPDATE ON $table WHEN NEW.updated = OLD.updated AND OLD.uid <> '' " +
+            "BEGIN UPDATE $table SET updated = $now WHERE id = NEW.id; END"
+        out += "CREATE TRIGGER ${table}_gone AFTER DELETE ON $table " +
+            "BEGIN INSERT OR REPLACE INTO tombstones VALUES('$kind', OLD.uid, $now); END"
+    }
+    return out
 }

@@ -65,6 +65,12 @@ fun HomeScreen(app: AppState) {
             listOf("Highlights" to Route.Highlights, "Bookmarks" to Route.Bookmarks, "Flashcards" to Route.Flashcards)
                 .forEach { (label, route) -> Secondary(label, Modifier.weight(1f)) { app.go(route) } }
         }
+        // a simple suggestion from the person's own reading, only if they ask for it
+        val almost = docs.filter { it.id != last?.id && it.progress > 0f && it.progress < 1f }.maxByOrNull { it.progress }
+        if (app.prefs.getBoolean("recommend", false) && almost != null) Box8(onClick = { app.go(Route.Reader(almost.id)) }) {
+            Muted("Suggested for you")
+            Text("Finish ${almost.name}, ${(almost.progress * 100).toInt()}% read")
+        }
         Heading("Today")
         Muted("$minutes of $goal minutes, ${app.db.pagesSince(app.db.today())} pages read")
         Bar(minutes.toFloat() / goal)
