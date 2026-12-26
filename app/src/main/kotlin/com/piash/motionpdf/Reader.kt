@@ -199,6 +199,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                             DropdownMenuItem({ Text("Focus mode") }, { menu = false; controls = false; style.tool = Tool.Select })
                             DropdownMenuItem({ Text("Study assistant") }, { menu = false; app.go(Route.Assistant(id, page)) })
                             DropdownMenuItem({ Text("Edit pages") }, { menu = false; app.go(Route.Pages(id)) })
+                            DropdownMenuItem({ Text("Document tools") }, { menu = false; app.go(Route.Tools(id)) })
                             DropdownMenuItem({ Text("Save or export") }, { menu = false; saving = "choose" })
                             DropdownMenuItem({ Text("Document details") }, { menu = false; app.go(Route.Details(id)) })
                         }
@@ -225,6 +226,10 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                     TextButton({ saving = "choose" }, enabled = !busy) { Text("Save", fontWeight = FontWeight.Bold) }
                 }
                 HorizontalDivider()
+                if (style.tool == Tool.EditText) Muted(
+                    "Tap a line to edit it, or drag a box over any area. Scroll with two fingers.",
+                    Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
                 selection?.let { s ->
                     Row(
                         Modifier.fillMaxWidth().padding(8.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF111827))
@@ -268,7 +273,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                 ) {
                     val width = maxWidth * zoom
                     val px = with(LocalDensity.current) { width.toPx() }.toInt().coerceIn(1, 2200)
-                    val free = style.tool == Tool.Select || style.tool == Tool.EditText
+                    val free = style.tool == Tool.Select
                     val view: @Composable (Int) -> Unit = { i ->
                         PageView(
                             app, pdf, file, words, history, id, i, px, tint, marks.filter { it.page == i }, style,
@@ -510,7 +515,11 @@ private fun PageView(
                                     val line = lineAt(found, x, y)
                                     if (line != null) editing =
                                         Mark(0, doc, index, "replace", 0xFF0F172A.toInt(), 1f, line.second, line.first, "")
-                                    else toast(context, if (found.isEmpty()) "This page has no editable text" else "Tap on a line of text")
+                                    else toast(
+                                        context,
+                                        if (found.isEmpty()) "No text found on this page. Drag a box over the words instead"
+                                        else "Tap closer to a line, or drag a box over the words"
+                                    )
                                 }
                             }
                             else -> {}
@@ -533,7 +542,7 @@ private fun PageView(
                     )
                 }
                 .pointerInput(tool) {
-                    if (tool in listOf(Tool.Select, Tool.EditText, Tool.Eraser, Tool.Text, Tool.Note)) return@pointerInput
+                    if (tool in listOf(Tool.Select, Tool.Eraser, Tool.Text, Tool.Note)) return@pointerInput
                     detectDragGestures(
                         onDragStart = { line = listOf(it) },
                         onDragCancel = { line = emptyList() },
@@ -550,6 +559,16 @@ private fun PageView(
                                 Tool.Pen -> add("pen", pen, pts, thick)
                                 Tool.Marker -> add("pen", (style.lineColor and 0x00FFFFFF) or (0x66 shl 24), pts, thick * 4)
                                 Tool.Shape -> add("shape", pen, rect, thick)
+                                // any area can be covered and typed over, even on a scanned page
+                                Tool.EditText -> scope.launch {
+                                    val old = withContext(Dispatchers.IO) {
+                                        runCatching { textIn(file, index, rect[0].first, rect[0].second, rect[1].first, rect[1].second) }.getOrDefault("")
+                                    }
+                                    editing = Mark(
+                                        0, doc, index, "replace", 0xFF0F172A.toInt(), 1f, rows(rect, ratio),
+                                        old.trim().replace(Regex("\\s+"), " "), ""
+                                    )
+                                }
                                 else -> {
                                     val type = tool.name.lowercase()
                                     val color = style.lineColor

@@ -46,7 +46,7 @@ private fun textBitmap(m: Mark): Bitmap? {
 }
 
 /** Writes the document with its marks drawn into the pages. */
-private fun writeMarked(context: Context, app: AppState, doc: Doc, out: java.io.OutputStream) {
+fun writeMarked(context: Context, app: AppState, doc: Doc, out: java.io.OutputStream) {
     val source = File(pdfDir(context), doc.file)
     val pages = Pdf(source)
     try {
@@ -248,6 +248,19 @@ fun PagesScreen(app: AppState, id: Long) {
                 else if (!busy) save(pages.filter { it.key in selected }.map { it.plan }, "${doc.name} (extract)")
             }
             Secondary("Add PDF") { merge.launch(arrayOf("application/pdf")) }
+            Secondary("Blank page") {
+                // goes after the last selected page, or at the end
+                val after = pages.indexOfLast { it.key in selected }
+                pages.add(if (after < 0) pages.size else after + 1, Item(nextKey++, PagePlan(original, -1)))
+                changed = true
+            }
+            Secondary("Duplicate") {
+                if (selected.isEmpty()) toast(context, "Select the pages to duplicate")
+                pages.filter { it.key in selected }.forEach { item ->
+                    pages.add(pages.indexOf(item) + 1, Item(nextKey++, item.plan))
+                    changed = true
+                }
+            }
         }
         LazyVerticalGrid(
             GridCells.Adaptive(100.dp), Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp),

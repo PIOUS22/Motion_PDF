@@ -16,10 +16,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 
-/** The text of a line found under a tap, with its corners as fractions of the page. */
+/** The text of a line found near a tap, with its corners as fractions of the page. */
 fun lineAt(words: List<Word>, x: Float, y: Float): Pair<String, List<Pair<Float, Float>>>? {
-    val hit = words.filter { y >= it.top && y <= it.bottom && x >= it.left - 0.02f && x <= it.right + 0.02f }
-        .minByOrNull { abs((it.left + it.right) / 2 - x) } ?: return null
+    // a line is very thin on a phone, so the nearest one within a finger's reach counts
+    fun below(w: Word) = maxOf(w.top - y, 0f, y - w.bottom)
+    fun beside(w: Word) = maxOf(w.left - x, 0f, x - w.right)
+    val hit = words.filter { below(it) <= 0.015f && beside(it) <= 0.04f }
+        .minByOrNull { below(it) * 4 + beside(it) } ?: return null
     val height = hit.bottom - hit.top
     val row = words.filter { abs(it.bottom - hit.bottom) < height / 2 }.sortedBy { it.left }
     // a wide gap means another column
@@ -31,6 +34,14 @@ fun lineAt(words: List<Word>, x: Float, y: Float): Pair<String, List<Pair<Float,
     return line.joinToString(" ") { it.text } to listOf(
         line.minOf { it.left } to line.minOf { it.top }, line.maxOf { it.right } to line.maxOf { it.bottom }
     )
+}
+
+/** A box drawn by hand, cut into rows so that longer text wraps like a paragraph. */
+fun rows(box: List<Pair<Float, Float>>, ratio: Float): List<Pair<Float, Float>> {
+    val (from, to) = box
+    val n = ((to.second - from.second) * ratio / 0.024f).toInt().coerceAtLeast(1)
+    val step = (to.second - from.second) / n
+    return (0 until n).flatMap { listOf(from.first to from.second + step * it, to.first to from.second + step * (it + 1)) }
 }
 
 /**

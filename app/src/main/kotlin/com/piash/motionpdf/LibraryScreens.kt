@@ -270,6 +270,7 @@ fun DetailsScreen(app: AppState, id: Long) {
             Secondary("Move", Modifier.weight(1f)) { moving = true }
             Secondary("Delete", Modifier.weight(1f)) { deleting = true }
         }
+        Primary("Document tools", Modifier.fillMaxWidth()) { app.go(Route.Tools(d.id)) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Secondary("Edit pages", Modifier.weight(1f)) { app.go(Route.Pages(d.id)) }
             Secondary("Save with marks", Modifier.weight(1f)) { export() }

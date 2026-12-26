@@ -13,7 +13,7 @@ import java.io.File
 import java.io.OutputStream
 
 /** Turns fractions of the page as shown on screen into PDF coordinates, for any page rotation. */
-private class Place(page: PDPage) {
+internal class Place(page: PDPage) {
     private val box = page.cropBox
     private val turn = ((page.rotation % 360) + 360) % 360
     val width = if (turn % 180 == 0) box.width else box.height
@@ -155,7 +155,15 @@ fun buildPdf(plan: List<PagePlan>, target: File) {
     val open = HashMap<File, PDDocument>()
     try {
         PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { out ->
+            var size = PDRectangle.A4
             plan.forEach { item ->
+                if (item.page < 0) { // a blank page, the same size as the one before it
+                    val blank = PDPage(size)
+                    blank.rotation = item.turn
+                    blank.resources = com.tom_roush.pdfbox.pdmodel.PDResources()
+                    out.addPage(blank)
+                    return@forEach
+                }
                 val source = open.getOrPut(item.file) {
                     PDDocument.load(item.file, MemoryUsageSetting.setupTempFileOnly()).also {
                         check(!it.isEncrypted) { "A protected PDF cannot be edited" }
@@ -168,6 +176,8 @@ fun buildPdf(plan: List<PagePlan>, target: File) {
                 page.cropBox = from.cropBox
                 page.resources = from.resources
                 page.rotation = (from.rotation + item.turn) % 360
+                size = if (page.rotation % 180 == 0) PDRectangle(from.cropBox.width, from.cropBox.height)
+                else PDRectangle(from.cropBox.height, from.cropBox.width)
             }
             out.save(target)
         }

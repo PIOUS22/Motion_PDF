@@ -62,7 +62,7 @@ pop-up notification and an Update dialog. Android may delay background checks to
 
 ## PDF editing
 
-- **Edit text tool**: tap a line to change its words, colour, size or bold. Tap it again to edit again.
+- **Edit text tool**: tap a line, or drag a box over any area (works on scanned pages), then change the words, colour, size or bold.
 - **Edit text / Remove text** for part of a line: press and hold a word, drag to the end, then choose it. The old text is
   covered, not erased from the file, so do not use it to hide private details.
 - **Save** makes the edits part of the PDF kept in the app. This cannot be undone.
@@ -70,6 +70,15 @@ pop-up notification and an Update dialog. Android may delay background checks to
 - **Export to phone** writes a PDF file that other apps can open.
 - **Edit pages** rotates, reorders, deletes, extracts and merges pages, saved as a new document.
 - The file you imported from is never changed. Password-protected PDFs cannot be saved with edits.
+
+## Document tools
+
+Open a PDF, then **menu > Document tools**: watermark (text or picture), page numbers, header and footer,
+background, border, crop, split, export text or page pictures, smaller file, password, and properties.
+Results are saved as new documents. Blank and duplicate pages are under **Edit pages**.
+
+- Crop hides the edges but does not erase them.
+- A protected copy is saved to your phone, not kept in the library.
 
 ## Not included
 
