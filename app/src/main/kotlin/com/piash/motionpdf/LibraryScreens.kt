@@ -52,7 +52,10 @@ fun HomeScreen(app: AppState) {
     val minutes = app.db.minutes(app.db.today())
     val hour = LocalTime.now().hour
     val greeting = if (hour < 12) "Good morning" else if (hour < 17) "Good afternoon" else "Good evening"
-    Screen(greeting, actions = { Secondary("Search") { app.go(Route.Search()) } }) {
+    Screen(greeting, actions = {
+        Secondary("Search") { app.go(Route.Search()) }
+        IconButton({ app.go(Route.Settings) }) { Icon(Icons.sliders, "App settings") }
+    }) {
         val last = docs.filter { it.opened > 0 }.maxByOrNull { it.opened }
         if (last != null) {
             Heading("Continue reading")

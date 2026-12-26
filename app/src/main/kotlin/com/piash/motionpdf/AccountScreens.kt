@@ -54,6 +54,7 @@ fun ProfileScreen(app: AppState) {
             }
         }
         Secondary("Edit profile", Modifier.fillMaxWidth()) { open("edit") }
+        Primary("App settings", Modifier.fillMaxWidth()) { app.go(Route.Settings) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Tile("${docs.size}", "PDFs", Modifier.weight(1f))
             Tile("${app.db.notes().size}", "Notes", Modifier.weight(1f))
