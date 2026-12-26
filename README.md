@@ -28,9 +28,16 @@ The app checks the latest release, notifies you, and installs the update over th
 - Do not rename `release.yml`: its run number is the version number, and a rename restarts it at 1.
 - When database tables change, add the migration in `Db.onUpgrade`.
 
+## Study assistant
+
+Needs your own Anthropic API key (Settings > AI settings). API use is billed to you.
+The key stays on the phone and is left out of backups.
+
 ## Not included
 
-- AI study assistant (needs an AI service and API key)
-- Selecting and copying PDF text (highlight by dragging a box instead)
-- Handwritten notes inside the note editor (use the pen tool on the page)
-- Nested folders
+- Handwriting inside a note (the Handwrite button switches to the pen on the page)
+- Writing annotations into the PDF file itself; the original file is never changed
+
+## Credits
+
+Inter font by The Inter Project Authors, SIL Open Font License 1.1.

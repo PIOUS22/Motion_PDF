@@ -63,6 +63,7 @@ fun SettingsScreen(app: AppState) {
     var choosing by remember { mutableStateOf("") }
     var privacy by remember { mutableStateOf(false) }
     var backupMenu by remember { mutableStateOf(false) }
+    var ai by remember { mutableStateOf(false) }
     val version = app.version // reload values after a change
     val goal = remember(version) { app.prefs.getInt("goal", 60) }
     val notifications = remember(version) { app.prefs.getBoolean("notifications", true) }
@@ -74,7 +75,11 @@ fun SettingsScreen(app: AppState) {
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) runCatching { backup(context, app.db, uri) }
-            .onSuccess { toast(context, "Backup saved") }
+            .onSuccess {
+                app.prefs.edit().putLong("backedUp", System.currentTimeMillis()).apply()
+                app.changed()
+                toast(context, "Backup saved")
+            }
             .onFailure { toast(context, "Backup failed") }
     }
     val load = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -94,6 +99,7 @@ fun SettingsScreen(app: AppState) {
             Setting("Opening mode", if (continuous) "Continuous" else "Single page") {
                 app.prefs.edit().putBoolean("continuous", !continuous).apply(); app.changed()
             }
+            Setting("Font", app.font) { choosing = "font" }
             Setting("Highlight colour", colorNames.getOrElse(highlightColors.indexOf(color)) { "Yellow" }) { choosing = "color" }
         }
         Heading("Study")
@@ -107,7 +113,10 @@ fun SettingsScreen(app: AppState) {
         Heading("Data")
         Box8 {
             Setting("Storage used", mb(storage))
-            Setting("Backup and restore", "") { backupMenu = true }
+            val backedUp = remember(version) { app.prefs.getLong("backedUp", 0) }
+            Setting("Backup and restore", if (backedUp == 0L) "Not set up" else "Saved ${date(backedUp)}") { backupMenu = true }
+            val confirm = remember(version) { app.prefs.getBoolean("aiConfirm", true) }
+            Setting("AI settings", if (confirm) "Ask before sending" else "Send directly") { ai = true }
             Setting("Privacy", "") { privacy = true }
         }
         Heading("App")
@@ -119,6 +128,11 @@ fun SettingsScreen(app: AppState) {
     if (choosing == "goal") Choose("Daily goal (minutes)", listOf("15", "30", "45", "60", "90", "120"), { choosing = "" }) {
         app.prefs.edit().putInt("goal", it.toInt()).apply(); app.changed()
     }
+    if (choosing == "font") Choose("App font", listOf("Inter", "System"), { choosing = "" }) {
+        app.font = it
+        app.prefs.edit().putString("font", it).apply()
+    }
+    if (ai) AiSettings(app) { ai = false }
     if (choosing == "color") Choose("Highlight colour", colorNames, { choosing = "" }) {
         app.prefs.edit().putInt("color", highlightColors[colorNames.indexOf(it)]).apply(); app.changed()
     }
@@ -127,7 +141,7 @@ fun SettingsScreen(app: AppState) {
     }
     if (privacy) AlertDialog(
         onDismissRequest = { privacy = false }, title = { Text("Privacy") },
-        text = { Text("Your PDFs, notes and study data stay on this phone. The app uses the internet only to check GitHub for updates and download them.") },
+        text = { Text("Your PDFs, notes and study data stay on this phone. The app uses the internet to check GitHub for updates, and to send text to Anthropic when you use the study assistant.") },
         confirmButton = { TextButton({ privacy = false }) { Text("Close") } }
     )
 }

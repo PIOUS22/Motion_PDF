@@ -3,6 +3,7 @@ package com.piash.motionpdf
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,6 +21,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -49,11 +52,34 @@ val penColors = listOf(0xFF0F172A, 0xFF2563EB, 0xFFEF4444, 0xFF16A34A, 0xFFF59E0
 private val coverColors = listOf(0xFF4F46E5, 0xFF0F766E, 0xFFB45309, 0xFFBE185D, 0xFF334155).map { Color(it) }
 fun cover(id: Long) = coverColors[((id - 1).coerceAtLeast(0) % coverColors.size).toInt()]
 
+private val inter = FontFamily(
+    Font(R.font.inter_regular, FontWeight.Normal), Font(R.font.inter_medium, FontWeight.Medium),
+    Font(R.font.inter_semibold, FontWeight.SemiBold), Font(R.font.inter_bold, FontWeight.Bold)
+)
+
+/** Body 14, secondary 13, caption 12, as in the design system. Bangla falls back to Noto Sans Bengali. */
+private fun typography(family: FontFamily): Typography {
+    val t = Typography()
+    fun TextStyle.f() = copy(fontFamily = family)
+    return Typography(
+        displayLarge = t.displayLarge.f(), displayMedium = t.displayMedium.f(), displaySmall = t.displaySmall.f(),
+        headlineLarge = t.headlineLarge.f(), headlineMedium = t.headlineMedium.f(), headlineSmall = t.headlineSmall.f(),
+        titleLarge = t.titleLarge.f(), titleMedium = t.titleMedium.f(), titleSmall = t.titleSmall.f(),
+        bodyLarge = t.bodyLarge.f().copy(fontSize = 14.sp, lineHeight = 22.sp, letterSpacing = 0.sp),
+        bodyMedium = t.bodyMedium.f(), bodySmall = t.bodySmall.f(),
+        labelLarge = t.labelLarge.f(), labelMedium = t.labelMedium.f(), labelSmall = t.labelSmall.f()
+    )
+}
+
 @Composable
-fun AppTheme(isDark: Boolean, content: @Composable () -> Unit) {
+fun AppTheme(isDark: Boolean, font: String, content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = if (isDark) dark else light,
-        shapes = Shapes(small = RoundedCornerShape(8.dp), medium = RoundedCornerShape(8.dp), large = RoundedCornerShape(16.dp)),
+        shapes = Shapes(
+            extraSmall = RoundedCornerShape(8.dp), small = RoundedCornerShape(8.dp), medium = RoundedCornerShape(8.dp),
+            large = RoundedCornerShape(16.dp), extraLarge = RoundedCornerShape(16.dp)
+        ),
+        typography = typography(if (font == "Inter") inter else FontFamily.Default),
         content = content
     )
 }
@@ -71,6 +97,7 @@ object Icons {
     val notes = icon("M5 3 H19 V21 H5 Z M8 8 H16 M8 12 H16 M8 16 H13")
     val study = icon("M12 3 A9 9 0 1 0 12.01 3 Z M12 7 V12 L15 14")
     val profile = icon("M12 4 A4 4 0 1 0 12.01 4 Z M4 21 C4 13 20 13 20 21")
+    val file = icon("M6 3 H14 L19 8 V21 H6 Z M14 3 V8 H19")
     val back = icon("M15 5 L8 12 L15 19")
     val next = icon("M9 5 L16 12 L9 19")
     val search = icon("M10 4 A6 6 0 1 0 10.01 4 Z M15 15 L20 20")
@@ -87,6 +114,11 @@ object Icons {
     val text = icon("M5 5 H19 M12 5 V20")
     val note = icon("M5 4 H19 V14 L14 20 H5 Z M19 14 H14 V20")
     val pages = icon("M4 4 H10 V10 H4 Z M14 4 H20 V10 H14 Z M4 14 H10 V20 H4 Z M14 14 H20 V20 H14 Z")
+    val scroll = icon("M6 3 H18 V10 H6 Z M6 14 H18 V21 H6 Z")
+    val single = icon("M6 4 H18 V20 H6 Z")
+    val sliders = icon("M4 8 H20 M4 16 H20 M15 5 V11 M9 13 V19")
+    val undo = icon("M9 6 L4 11 L9 16 M4 11 H14 C22 11 22 20 14 20")
+    val redo = icon("M15 6 L20 11 L15 16 M20 11 H10 C2 11 2 20 10 20")
 }
 
 @Composable
@@ -94,10 +126,10 @@ fun Screen(
     title: String, onBack: (() -> Unit)? = null, scroll: Boolean = true,
     actions: @Composable RowScope.() -> Unit = {}, content: @Composable ColumnScope.() -> Unit
 ) {
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Row(
-            Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 12.dp).heightIn(min = 44.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (onBack != null) Secondary("Back", onClick = onBack)
             Text(title, Modifier.weight(1f), fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -113,7 +145,7 @@ fun Screen(
 
 @Composable
 fun Primary(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
-    Button(onClick, modifier.heightIn(min = 44.dp), enabled = enabled, shape = RoundedCornerShape(8.dp)) {
+    Button(onClick, modifier.heightIn(min = 44.dp), enabled = enabled, shape = RoundedCornerShape(8.dp), contentPadding = PaddingValues(horizontal = 14.dp)) {
         Text(text, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
     }
 }
@@ -138,11 +170,15 @@ fun Chips(options: List<String>, selected: String, onSelect: (String) -> Unit) {
 }
 
 @Composable
-fun Box8(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
-        shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-    ) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp), content = content) }
+fun Box8(
+    modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, onLongClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    var m = modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+    if (onClick != null || onLongClick != null) m = m.combinedClickable(onClick = onClick ?: {}, onLongClick = onLongClick)
+    Surface(m, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+    }
 }
 
 @Composable
@@ -162,7 +198,7 @@ fun Bar(value: Float) {
 @Composable
 fun BookRow(color: Color, title: String, subtitle: String, progress: Float, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(44.dp, 58.dp).clip(RoundedCornerShape(4.dp)).background(color))
+        Box(Modifier.size(40.dp, 54.dp).clip(RoundedCornerShape(4.dp)).background(color))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -189,7 +225,7 @@ fun Empty(title: String, text: String, button: String? = null, onClick: () -> Un
         Modifier.fillMaxWidth().padding(vertical = 64.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
         Muted(text)
         if (button != null) Primary(button, Modifier.fillMaxWidth(), onClick = onClick)
     }
@@ -198,8 +234,8 @@ fun Empty(title: String, text: String, button: String? = null, onClick: () -> Un
 @Composable
 fun Field(value: String, label: String, onChange: (String) -> Unit, lines: Int = 1, number: Boolean = false) {
     OutlinedTextField(
-        value, onChange, Modifier.fillMaxWidth(), label = { Text(label) }, minLines = lines,
-        singleLine = lines == 1, textStyle = TextStyle(fontSize = 15.sp),
+        value, onChange, Modifier.fillMaxWidth(), placeholder = { Text(label) }, minLines = lines,
+        singleLine = lines == 1,
         keyboardOptions = KeyboardOptions(keyboardType = if (number) KeyboardType.Number else KeyboardType.Text)
     )
 }

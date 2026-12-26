@@ -5,6 +5,9 @@ import android.media.ToneGenerator
 import android.os.SystemClock
 import android.view.WindowManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -34,10 +37,12 @@ fun StudyScreen(app: AppState) {
     val today = app.db.today()
     val goal = app.prefs.getInt("goal", 60)
     val minutes = app.db.minutes(today)
-    val week = remember(app.version) { (6 downTo 0).map { today - it to app.db.minutes(today - it) } }
+    // the week starts on Saturday, as in the design
+    val saturday = today - (LocalDate.now().dayOfWeek.value + 1) % 7
+    val week = remember(app.version) { (0..6).map { saturday + it to app.db.minutes(saturday + it) } }
     val monthStart = LocalDate.now().withDayOfMonth(1).toEpochDay()
     val inProgress = app.db.docs().count { it.opened > 0 && it.progress < 1f }
-    val due = app.db.cards().count { it.due <= today }
+    val next = app.db.cards().minByOrNull { it.due }
     Screen("Study") {
         Box8 {
             Heading("Today: $minutes of $goal minutes")
@@ -58,16 +63,21 @@ fun StudyScreen(app: AppState) {
         }
         Box8 {
             Heading("Pomodoro")
-            Primary("Open focus timer") { app.go(Route.Timer) }
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text("25:00", fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold)
+                Primary("Start focus") { app.go(Route.Timer) }
+            }
         }
         Box8 {
             Heading("This month")
             Text("${app.db.secondsSince(monthStart) / 3600} hours, ${app.db.pagesSince(monthStart)} pages, $inProgress books in progress")
         }
-        Box8 {
-            Heading("Flashcards")
-            Text("$due cards due today")
-            Primary("Open flashcards") { app.go(Route.Flashcards) }
+        Box8(onClick = { app.go(Route.Flashcards) }) {
+            Heading("Next revision")
+            Text(
+                if (next == null) "No flashcards yet"
+                else "${next.deck}, ${if (next.due <= today) "today" else if (next.due == today + 1) "tomorrow" else "in ${next.due - today} days"}"
+            )
         }
     }
 }
@@ -113,8 +123,11 @@ fun TimerScreen(app: AppState) {
             CircularProgressIndicator({ left / (mode.second * 60f) }, Modifier.fillMaxSize(), strokeWidth = 8.dp)
             Text("%02d:%02d".format(left / 60, left % 60), fontSize = 48.sp, fontWeight = FontWeight.Bold)
         }
-        Muted("Session $session of 4. Keep this screen open while the timer runs.", Modifier.align(Alignment.CenterHorizontally))
-        Primary(if (running) "Pause" else "Start", Modifier.fillMaxWidth()) {
+        Muted("Session $session of 4", Modifier.align(Alignment.CenterHorizontally))
+        val book = remember { app.db.docs().filter { it.opened > 0 }.maxByOrNull { it.opened }?.name }
+        if (book != null) Text(book, Modifier.align(Alignment.CenterHorizontally), fontWeight = FontWeight.SemiBold)
+        Muted("Keep this screen open while the timer runs.", Modifier.align(Alignment.CenterHorizontally))
+        Primary(if (running) "Pause" else "Start focus", Modifier.fillMaxWidth()) {
             if (left == 0) left = mode.second * 60
             running = !running
         }
@@ -124,20 +137,27 @@ fun TimerScreen(app: AppState) {
 
 @Composable
 fun FlashcardsScreen(app: AppState) {
-    val cards = remember(app.version) { app.db.cards() }
+    val all = remember(app.version) { app.db.cards() }
     val today = app.db.today()
+    var chapter by remember { mutableStateOf("") }
+    var picking by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     var managing by remember { mutableStateOf<String?>(null) }
-    Screen("Flashcards", onBack = app::back, actions = { Primary("New card") { adding = true } }) {
+    val cards = if (chapter.isEmpty()) all else all.filter { it.deck == chapter }
+    Screen("Flashcards", actions = { Secondary("New card") { adding = true } }) {
         val due = cards.count { it.due <= today }
         Box8 {
             Heading("$due cards to revise today")
             Primary("Start revision", Modifier.fillMaxWidth(), enabled = due > 0) { app.go(Route.Revise()) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (chapter.isEmpty()) Primary("All subjects") {} else Secondary("All subjects") { chapter = "" }
+            if (chapter.isEmpty()) Secondary("Chapter") { picking = true } else Primary(chapter.take(18)) { picking = true }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("Difficult" to 1, "Learning" to 2, "Mastered" to 3).forEach { (label, level) ->
                 Box8(Modifier.weight(1f)) {
-                    Text("${cards.count { it.level == level }}", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    Text("${cards.count { it.level == level }}", fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold)
                     Muted(label)
                 }
             }
@@ -146,20 +166,21 @@ fun FlashcardsScreen(app: AppState) {
         if (cards.isEmpty()) Muted("No cards yet. Add one here or from a highlight.")
         cards.groupBy { it.deck }.toSortedMap().forEach { (deck, list) ->
             BookRow(
-                cover(list.minOf { it.id }), deck, "${list.size} cards, ${list.count { it.due <= today }} due. Tap to manage",
+                cover(list.minOf { it.id }), deck, "${list.size} cards, ${list.count { it.due <= today }} due",
                 list.count { it.level == 3 } / list.size.toFloat()
             ) { managing = deck }
         }
     }
-    if (adding) Ask("New flashcard", listOf("Deck", "Question", "Answer"), onDismiss = { adding = false }) {
+    if (picking) Choose("Chapter", all.map { it.deck }.distinct().sorted(), { picking = false }) { chapter = it }
+    if (adding) Ask("New flashcard", listOf("Deck (chapter)", "Question", "Answer"), listOf(chapter), { adding = false }) {
         if (it[1].isNotEmpty()) addCard(app, it[0], it[1], it[2])
     }
     managing?.let { deck ->
         AlertDialog(
             onDismissRequest = { managing = null }, title = { Text(deck) },
             text = {
-                Column {
-                    cards.filter { it.deck == deck }.take(8).forEach { c ->
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    all.filter { it.deck == deck }.forEach { c ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(c.front, Modifier.weight(1f), maxLines = 2)
                             TextButton({ app.db.delete("cards", c.id); app.changed() }) { Text("Delete") }
@@ -181,26 +202,37 @@ fun ReviseScreen(app: AppState, deck: String) {
     }
     var index by remember { mutableIntStateOf(0) }
     var answer by remember { mutableStateOf(false) }
-    Screen(if (cards.isEmpty()) "Revision" else "Card ${minOf(index + 1, cards.size)} of ${cards.size}", onBack = app::back) {
-        val card = cards.getOrNull(index)
+    val card = cards.getOrNull(index)
+    Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            Secondary("Close", onClick = app::back)
+            if (card != null) Text("Card ${index + 1} of ${cards.size}", fontWeight = FontWeight.SemiBold)
+        }
         if (card == null) {
             Empty("All done", "Come back when more cards are due.", "Close") { app.back() }
-            return@Screen
+            return@Column
         }
         Bar(index / cards.size.toFloat())
-        Box8 {
-            Column(Modifier.fillMaxWidth().heightIn(min = 280.dp), Arrangement.Center, Alignment.CenterHorizontally) {
+        Box8(Modifier.weight(1f)) {
+            Column(
+                Modifier.fillMaxWidth().heightIn(min = 320.dp).verticalScroll(rememberScrollState()),
+                Arrangement.Center, Alignment.CenterHorizontally
+            ) {
                 Muted(card.deck)
                 Spacer(Modifier.height(16.dp))
-                Text(card.front, fontSize = 22.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                Text(card.front, fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                 if (answer) {
                     Spacer(Modifier.height(24.dp))
                     Text(card.back.ifEmpty { "No answer written" }, textAlign = TextAlign.Center)
                 }
+                val source = remember(card.id) { app.db.doc(card.doc) }
+                if (source != null) {
+                    Spacer(Modifier.height(16.dp))
+                    Muted("${source.name}, page ${card.page + 1}", Modifier.clickable { app.go(Route.Reader(card.doc, card.page)) })
+                }
             }
         }
-        if (card.doc != 0L) Secondary("Open page ${card.page + 1}", Modifier.fillMaxWidth()) { app.go(Route.Reader(card.doc, card.page)) }
-        if (!answer) Primary("Show answer", Modifier.fillMaxWidth()) { answer = true }
+        Primary(if (answer) "Hide answer" else "Show answer", Modifier.fillMaxWidth()) { answer = !answer }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             // next review: difficult tomorrow, learning in 3 days, mastered in 7
             listOf(Triple("Difficult", 1, 1), Triple("Learning", 2, 3), Triple("Mastered", 3, 7)).forEach { (label, level, days) ->

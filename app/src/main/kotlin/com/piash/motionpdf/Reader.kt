@@ -1,39 +1,50 @@
 package com.piash.motionpdf
 
 import android.graphics.Bitmap
-import androidx.compose.foundation.*
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextMeasurer
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,6 +53,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
 
 private enum class Tool(val label: String, val icon: ImageVector) {
     Select("Select", Icons.select), Highlight("Highlight", Icons.highlight), Underline("Underline", Icons.underline),
@@ -57,24 +69,38 @@ private class Style {
     var opacity by mutableFloatStateOf(1f)
 }
 
+/** Text picked with a long press: one pair of corners per line. */
+private data class Selection(val page: Int, val text: String, val corners: List<Pair<Float, Float>>)
+
+/** Where a new note goes, and the text it is about. */
+private data class Draft(val page: Int, val x: Float, val y: Float, val selection: Selection?)
+
 @Composable
 fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
     val context = LocalContext.current
     val doc = remember(app.version) { app.db.doc(id) }
+    var attempt by remember { mutableIntStateOf(0) }
     val file = remember { File(pdfDir(context), doc?.file ?: "missing") }
-    val pdf = remember { runCatching { Pdf(file) }.getOrNull() }
-    DisposableEffect(Unit) { onDispose { pdf?.close() } }
+    val pdf = remember(attempt) { runCatching { Pdf(file) }.getOrNull() }
+    DisposableEffect(attempt) { onDispose { pdf?.close() } }
+    val again = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && doc != null) {
+            runCatching { replacePdf(context, uri, doc.file) }
+                .onSuccess { attempt++ }
+                .onFailure { toast(context, "That file could not be opened either") }
+        }
+    }
 
     if (doc == null || pdf == null || pdf.pages == 0) {
-        Screen(doc?.name ?: "PDF", onBack = app::back) {
-            Empty("This PDF could not be opened", "The file may be damaged or password protected. Import it again to continue.", "Back to Library") {
-                app.tab(Route.Library)
-            }
-        }
+        ErrorView(app, doc?.name ?: "PDF") { again.launch(arrayOf("application/pdf")) }
         return
     }
 
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    val words = remember(attempt) { PageWords(file) }
+    DisposableEffect(words) { onDispose { words.close() } }
+    val history = remember { app.history(id) }
     val first = remember { (if (startPage >= 0) startPage else doc.lastPage).coerceIn(0, pdf.pages - 1) }
     var continuous by remember { mutableStateOf(app.prefs.getBoolean("continuous", true)) }
     var tint by remember { mutableStateOf(app.prefs.getString("tint", "White")!!) }
@@ -85,16 +111,27 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
     var sheet by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var jumping by remember { mutableStateOf(false) }
-    val style = remember {
-        Style().apply { lineColor = app.prefs.getInt("color", highlightColors[0]) }
-    }
+    var selection by remember { mutableStateOf<Selection?>(null) }
+    var draft by remember { mutableStateOf<Draft?>(null) }
+    val style = remember { Style().apply { lineColor = app.prefs.getInt("color", highlightColors[0]) } }
     val marks = remember(app.version) { app.db.marks(id) }
     val bookmark = remember(app.version, page) { app.db.bookmarks().firstOrNull { it.doc == id && it.page == page } }
 
     fun show(target: Int) {
         val p = target.coerceIn(0, pdf.pages - 1)
         page = p
+        selection = null
         if (continuous) scope.launch { list.scrollToItem(p) }
+    }
+    fun setContinuous(value: Boolean) {
+        continuous = value
+        app.prefs.edit().putBoolean("continuous", value).apply()
+        if (value) scope.launch { list.scrollToItem(page) }
+    }
+    fun markSelection(s: Selection, type: String, color: Int, comment: String = "") {
+        history.add(app.db, Mark(0, id, s.page, type, color, 0f, s.corners, s.text, comment))
+        app.changed()
+        selection = null
     }
     if (continuous) LaunchedEffect(list) { snapshotFlow { list.firstVisibleItemIndex }.collect { page = it } }
     LaunchedEffect(page) {
@@ -113,8 +150,9 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
         val wide = maxWidth >= 840.dp
         Column {
             if (controls) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.background(MaterialTheme.colorScheme.surface), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(app::back) { Icon(Icons.back, "Back") }
+                    Icon(Icons.file, null, Modifier.padding(end = 10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(doc.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Muted("Page ${page + 1} of ${pdf.pages}")
@@ -125,53 +163,68 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                         else app.db.delete("bookmarks", bookmark.id)
                         app.changed()
                     }) {
-                        Icon(Icons.bookmark, "Bookmark", tint = if (bookmark != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                        Icon(
+                            Icons.bookmark, "Bookmark",
+                            tint = if (bookmark != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
                     }
                     Box {
                         IconButton({ menu = true }) { Icon(Icons.more, "More") }
                         DropdownMenu(menu, { menu = false }) {
-                            fun item(text: String, action: () -> Unit): Pair<String, () -> Unit> = text to action
-                            listOf(
-                                item("Focus mode") { controls = false; style.tool = Tool.Select },
-                                item(if (continuous) "Single page" else "Continuous scroll") {
-                                    continuous = !continuous
-                                    app.prefs.edit().putBoolean("continuous", continuous).apply()
-                                    if (continuous) scope.launch { list.scrollToItem(page) }
-                                },
-                                item("White paper") { tint = "White" }, item("Sepia paper") { tint = "Sepia" },
-                                item("Night paper") { tint = "Night" }
-                            ).forEach { (text, action) ->
-                                DropdownMenuItem({ Text(text) }, {
-                                    menu = false
-                                    action()
-                                    app.prefs.edit().putString("tint", tint).apply()
-                                })
-                            }
+                            DropdownMenuItem({ Text("Focus mode") }, { menu = false; controls = false; style.tool = Tool.Select })
+                            DropdownMenuItem({ Text("Study assistant") }, { menu = false; app.go(Route.Assistant(id, page)) })
+                            DropdownMenuItem({ Text("Document details") }, { menu = false; app.go(Route.Details(id)) })
                         }
                     }
                 }
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp)) {
-                    Tool.entries.forEach { t ->
-                        val on = style.tool == t
-                        IconButton(
-                            { if (on && t != Tool.Select && t != Tool.Eraser) sheet = "style" else style.tool = t },
-                            Modifier.clip(RoundedCornerShape(8.dp)).background(if (on) MaterialTheme.colorScheme.primary else Color.Transparent)
-                        ) { Icon(t.icon, t.label, tint = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface) }
+                HorizontalDivider()
+                Row(Modifier.background(MaterialTheme.colorScheme.surface), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp)) {
+                        Tool.entries.forEach { t ->
+                            val on = style.tool == t
+                            IconButton(
+                                {
+                                    selection = null
+                                    if (on && t != Tool.Select && t != Tool.Eraser && t != Tool.Note) sheet = "style" else style.tool = t
+                                },
+                                Modifier.clip(RoundedCornerShape(8.dp))
+                                    .background(if (on) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            ) { Icon(t.icon, t.label, tint = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface) }
+                        }
+                    }
+                    VerticalDivider(Modifier.height(28.dp))
+                    IconButton({ history.undo(app.db); app.changed() }, enabled = history.canUndo) { Icon(Icons.undo, "Undo") }
+                    IconButton({ history.redo(app.db); app.changed() }, enabled = history.canRedo) { Icon(Icons.redo, "Redo") }
+                }
+                HorizontalDivider()
+                selection?.let { s ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(8.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF111827))
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        listOf<Pair<String, () -> Unit>>(
+                            "Highlight" to { markSelection(s, "highlight", style.lineColor) },
+                            "Underline" to { markSelection(s, "underline", style.lineColor) },
+                            "Copy" to { clipboard.setText(AnnotatedString(s.text)); selection = null },
+                            "Add note" to { draft = Draft(s.page, s.corners[0].first, s.corners[0].second, s) },
+                            "AI Explain" to { selection = null; app.go(Route.Assistant(id, s.page, "Explain this: ${s.text}")) }
+                        ).forEach { (label, action) ->
+                            TextButton(action) { Text(label, color = Color.White, fontWeight = FontWeight.SemiBold) }
+                        }
                     }
                 }
-                if (style.tool != Tool.Select) Muted(
-                    if (style.tool == Tool.Eraser) "Eraser: tap a mark to remove it" else "${style.tool.label}: tap its icon again for colour and size",
-                    Modifier.padding(horizontal = 16.dp)
-                )
-            }
+            } else Muted(
+                "${doc.name}, ${page + 1} / ${pdf.pages}",
+                Modifier.align(Alignment.CenterHorizontally).padding(10.dp)
+            )
             Row(Modifier.weight(1f)) {
                 BoxWithConstraints(
                     Modifier.weight(1f).fillMaxHeight().pointerInput(Unit) {
-                        // two-finger pinch zooms; one finger still scrolls
+                        // two fingers zoom, one finger still scrolls
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
                             do {
-                                val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
                                 if (event.changes.count { it.pressed } > 1) {
                                     zoom = (zoom * event.calculateZoom()).coerceIn(1f, 4f)
                                     event.changes.forEach { it.consume() }
@@ -183,7 +236,12 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                     val width = maxWidth * zoom
                     val px = with(LocalDensity.current) { width.toPx() }.toInt().coerceIn(1, 2200)
                     val free = style.tool == Tool.Select
-                    val view: @Composable (Int) -> Unit = { i -> PageView(app, pdf, file, id, i, px, tint, marks.filter { it.page == i }, style) }
+                    val view: @Composable (Int) -> Unit = { i ->
+                        PageView(
+                            app, pdf, file, words, history, id, i, px, tint, marks.filter { it.page == i }, style,
+                            selection?.takeIf { it.page == i }, { selection = it }, { draft = it }
+                        )
+                    }
                     Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState(), enabled = free)) {
                         if (continuous) LazyColumn(
                             Modifier.width(width).fillMaxHeight(), state = list, userScrollEnabled = free,
@@ -200,27 +258,96 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                 }
                 if (wide && controls) NotesPanel(app, id, page)
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (controls) {
+                HorizontalDivider()
+                Column(Modifier.background(MaterialTheme.colorScheme.surface)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton({ show(page - 1) }, enabled = page > 0) { Icon(Icons.back, "Previous page") }
+                        Surface(
+                            Modifier.clickable { jumping = true }, shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        ) { Text("${page + 1}", Modifier.padding(horizontal = 18.dp, vertical = 8.dp), fontWeight = FontWeight.SemiBold) }
+                        Muted(" / ${pdf.pages}")
+                        IconButton({ show(page + 1) }, enabled = page < pdf.pages - 1) { Icon(Icons.next, "Next page") }
+                        Spacer(Modifier.weight(1f))
+                        IconButton({ sheet = "navigate" }) { Icon(Icons.pages, "Contents and pages") }
+                        IconButton({ setContinuous(!continuous) }) { Icon(if (continuous) Icons.scroll else Icons.single, "Page layout") }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton({ zoom = (zoom - 0.25f).coerceAtLeast(1f) }) { Text("−", fontSize = 22.sp) }
+                        Muted("${(zoom * 100).toInt()}%")
+                        TextButton({ zoom = (zoom + 0.25f).coerceAtMost(4f) }) { Text("+", fontSize = 22.sp) }
+                        Spacer(Modifier.weight(1f))
+                        IconButton({ sheet = "reading" }) { Icon(Icons.sliders, "Reading settings") }
+                    }
+                }
+                if (selection == null) BottomBar(app)
+            } else Row(Modifier.fillMaxWidth().padding(8.dp), Arrangement.Center, Alignment.CenterVertically) {
                 IconButton({ show(page - 1) }, enabled = page > 0) { Icon(Icons.back, "Previous page") }
-                Secondary("${page + 1} / ${pdf.pages}") { jumping = true }
+                Secondary("Show controls") { controls = true }
                 IconButton({ show(page + 1) }, enabled = page < pdf.pages - 1) { Icon(Icons.next, "Next page") }
-                Spacer(Modifier.weight(1f))
-                if (controls) {
-                    TextButton({ zoom = (zoom - 0.25f).coerceAtLeast(1f) }) { Text("−", fontSize = 20.sp) }
-                    Muted("${(zoom * 100).toInt()}%")
-                    TextButton({ zoom = (zoom + 0.25f).coerceAtMost(4f) }) { Text("+", fontSize = 20.sp) }
-                    IconButton({ sheet = "navigate" }) { Icon(Icons.pages, "Navigate") }
-                } else Secondary("Show controls") { controls = true }
             }
         }
     }
 
     if (sheet == "style") ModalBottomSheet({ sheet = "" }) { StyleSheet(app, style) { sheet = "" } }
     if (sheet == "navigate") ModalBottomSheet({ sheet = "" }) {
-        Navigate(app, id, file, pdf.pages, page, marks) { sheet = ""; show(it) }
+        Navigate(app, id, pdf, file, page, marks) { sheet = ""; show(it) }
+    }
+    if (sheet == "reading") ModalBottomSheet({ sheet = "" }) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Reading settings", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Heading("Paper")
+            Chips(listOf("White", "Sepia", "Night"), tint) { tint = it; app.prefs.edit().putString("tint", it).apply() }
+            Heading("Opening mode")
+            Chips(listOf("Continuous", "Single page"), if (continuous) "Continuous" else "Single page") {
+                setContinuous(it == "Continuous")
+            }
+            Primary("Done", Modifier.fillMaxWidth()) { sheet = "" }
+        }
     }
     if (jumping) Ask("Go to page", listOf("Page number"), onDismiss = { jumping = false }) {
         it[0].toIntOrNull()?.let { n -> show(n - 1) }
+    }
+    draft?.let { d ->
+        var text by remember(d) { mutableStateOf("") }
+        ModalBottomSheet({ draft = null }) {
+            Column(Modifier.padding(16.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Note for page ${d.page + 1}", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                d.selection?.let { Muted("“${it.text.take(200)}”") }
+                OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), placeholder = { Text("Write a quick note") }, minLines = 5)
+                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Secondary("Handwrite") { draft = null; selection = null; style.tool = Tool.Pen }
+                    Primary("Save and return", enabled = text.isNotBlank()) {
+                        if (d.selection != null) markSelection(d.selection, "highlight", highlightColors[2], text)
+                        else history.add(app.db, Mark(0, id, d.page, "sticky", highlightColors[0], 0f, listOf(d.x to d.y), text, ""))
+                        app.db.insert(
+                            "notes", "doc" to id, "page" to d.page, "title" to text.take(40), "body" to text,
+                            "updated" to System.currentTimeMillis()
+                        )
+                        app.changed()
+                        draft = null
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ErrorView(app: AppState, title: String, importAgain: () -> Unit) {
+    Screen(title, onBack = app::back, scroll = false) {
+        Column(
+            Modifier.fillMaxSize(), Arrangement.spacedBy(16.dp, Alignment.CenterVertically), Alignment.CenterHorizontally
+        ) {
+            Text("This PDF could not be opened", fontSize = 20.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            Text(
+                "The file may have been moved or damaged. Import it again to continue.",
+                textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Primary("Import again", Modifier.fillMaxWidth(), onClick = importAgain)
+            Secondary("Back to Library", Modifier.fillMaxWidth()) { app.tab(Route.Library) }
+        }
     }
 }
 
@@ -232,26 +359,66 @@ private fun tintFilter(tint: String): ColorFilter? = when (tint) {
     else -> null
 }
 
+private fun distance(w: Word, at: Offset): Float {
+    val dx = maxOf(w.left - at.x, 0f, at.x - w.right)
+    val dy = maxOf(w.top - at.y, 0f, at.y - w.bottom)
+    return dx * dx + dy * dy * 9 // prefer words on the same line
+}
+
+private fun select(page: Int, words: List<Word>, from: Offset, to: Offset): Selection? {
+    if (words.isEmpty()) return null
+    val a = words.indices.minBy { distance(words[it], from) }
+    val b = words.indices.minBy { distance(words[it], to) }
+    val picked = words.subList(minOf(a, b), maxOf(a, b) + 1)
+    val lines = mutableListOf<MutableList<Word>>()
+    picked.forEach { w ->
+        val line = lines.lastOrNull()
+        if (line != null && abs(line.last().bottom - w.bottom) < (w.bottom - w.top) / 2) line.add(w)
+        else lines.add(mutableListOf(w))
+    }
+    val corners = lines.flatMap { line ->
+        listOf(line.minOf { it.left } to line.minOf { it.top }, line.maxOf { it.right } to line.maxOf { it.bottom })
+    }
+    return Selection(page, picked.joinToString(" ") { it.text }, corners)
+}
+
 @Composable
 private fun PageView(
-    app: AppState, pdf: Pdf, file: File, doc: Long, index: Int, px: Int, tint: String, marks: List<Mark>, style: Style
+    app: AppState, pdf: Pdf, file: File, words: PageWords, history: History, doc: Long, index: Int, px: Int,
+    tint: String, marks: List<Mark>, style: Style, selection: Selection?,
+    onSelect: (Selection?) -> Unit, onNote: (Draft) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
     val ratio = remember(index) { pdf.ratio(index) }
     LaunchedEffect(index, px) { bitmap = withContext(Dispatchers.IO) { pdf.render(index, px) } }
-    var draft by remember { mutableStateOf<List<Offset>>(emptyList()) }
-    var tapped by remember { mutableStateOf<Offset?>(null) }
+    var line by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var from by remember { mutableStateOf<Offset?>(null) }
+    var to by remember { mutableStateOf<Offset?>(null) }
+    var press by remember { mutableIntStateOf(0) }
+    var typing by remember { mutableStateOf<Offset?>(null) }
     var opened by remember { mutableStateOf<Mark?>(null) }
     val measurer = rememberTextMeasurer()
     val tool = style.tool
 
+    LaunchedEffect(press, from, to) {
+        val a = from ?: return@LaunchedEffect
+        val b = to ?: return@LaunchedEffect
+        val found = withContext(Dispatchers.IO) { runCatching { words.words(index) }.getOrDefault(emptyList()) }
+        if (found.isEmpty()) toast(context, "This page has no selectable text")
+        onSelect(select(index, found, a, b))
+    }
+
     fun add(type: String, color: Int, points: List<Pair<Float, Float>>, width: Float = 0f, text: String = "") {
-        app.db.addMark(Mark(0, doc, index, type, color, width, points, text, ""))
+        history.add(app.db, Mark(0, doc, index, type, color, width, points, text, ""))
         app.changed()
     }
 
-    Box(Modifier.fillMaxWidth().aspectRatio(1f / ratio).background(Color.White)) {
+    Box(
+        Modifier.padding(horizontal = 10.dp, vertical = 4.dp).fillMaxWidth().aspectRatio(1f / ratio)
+            .shadow(3.dp).background(Color.White)
+    ) {
         bitmap?.let {
             Image(it.asImageBitmap(), "Page ${index + 1}", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds, colorFilter = tintFilter(tint))
         }
@@ -262,28 +429,45 @@ private fun PageView(
                         val x = at.x / size.width
                         val y = at.y / size.height
                         val hit = marks.lastOrNull { touches(it, x, y) }
-                        when {
-                            tool == Tool.Eraser -> hit?.let { app.db.delete("marks", it.id); app.changed() }
-                            tool == Tool.Text || tool == Tool.Note -> tapped = Offset(x, y)
-                            tool == Tool.Select -> opened = hit
+                        onSelect(null)
+                        when (tool) {
+                            Tool.Eraser -> if (hit != null) { history.remove(app.db, hit); app.changed() }
+                            Tool.Text -> typing = Offset(x, y)
+                            Tool.Note -> onNote(Draft(index, x, y, null))
+                            Tool.Select -> opened = hit
+                            else -> {}
                         }
                     }
                 }
                 .pointerInput(tool) {
+                    if (tool != Tool.Select) return@pointerInput
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = {
+                            val at = Offset(it.x / size.width, it.y / size.height)
+                            from = at
+                            to = at
+                            press++
+                        },
+                        onDrag = { change, _ ->
+                            change.consume()
+                            to = Offset(change.position.x / size.width, change.position.y / size.height)
+                        }
+                    )
+                }
+                .pointerInput(tool) {
                     if (tool in listOf(Tool.Select, Tool.Eraser, Tool.Text, Tool.Note)) return@pointerInput
                     detectDragGestures(
-                        onDragStart = { draft = listOf(it) },
-                        onDragCancel = { draft = emptyList() },
+                        onDragStart = { line = listOf(it) },
+                        onDragCancel = { line = emptyList() },
                         onDragEnd = {
-                            val pts = draft.map { (it.x / size.width).coerceIn(0f, 1f) to (it.y / size.height).coerceIn(0f, 1f) }
-                            draft = emptyList()
+                            val pts = line.map { (it.x / size.width).coerceIn(0f, 1f) to (it.y / size.height).coerceIn(0f, 1f) }
+                            line = emptyList()
                             if (pts.size < 2) return@detectDragGestures
                             val a = pts.first()
                             val b = pts.last()
                             val rect = listOf(minOf(a.first, b.first) to minOf(a.second, b.second), maxOf(a.first, b.first) to maxOf(a.second, b.second))
                             val thick = style.width / 600f
-                            val alpha = (style.opacity * 255).toInt()
-                            val pen = (style.penColor and 0x00FFFFFF) or (alpha shl 24)
+                            val pen = (style.penColor and 0x00FFFFFF) or ((style.opacity * 255).toInt() shl 24)
                             when (tool) {
                                 Tool.Pen -> add("pen", pen, pts, thick)
                                 Tool.Marker -> add("pen", (style.lineColor and 0x00FFFFFF) or (0x66 shl 24), pts, thick * 4)
@@ -292,49 +476,44 @@ private fun PageView(
                                     val type = tool.name.lowercase()
                                     val color = style.lineColor
                                     scope.launch {
-                                        val words = withContext(Dispatchers.IO) {
+                                        val text = withContext(Dispatchers.IO) {
                                             runCatching { textIn(file, index, rect[0].first, rect[0].second, rect[1].first, rect[1].second) }.getOrDefault("")
                                         }
-                                        add(type, color, rect, text = words)
+                                        add(type, color, rect, text = text)
                                     }
                                 }
                             }
                         }
                     ) { change, _ ->
                         change.consume()
-                        draft = draft + change.position
+                        line = line + change.position
                     }
                 }
         ) {
             marks.forEach { drawMark(it, measurer) }
-            if (draft.size > 1) {
+            selection?.corners?.chunked(2)?.forEach { (a, b) ->
+                drawRect(
+                    Color(0x6693C5FD), Offset(a.first * size.width, a.second * size.height),
+                    Size((b.first - a.first) * size.width, (b.second - a.second) * size.height)
+                )
+            }
+            if (line.size > 1) {
                 if (tool == Tool.Pen || tool == Tool.Marker) stroke(
-                    draft, Color(if (tool == Tool.Pen) style.penColor else style.lineColor).copy(alpha = if (tool == Tool.Pen) style.opacity else 0.4f),
+                    line, Color(if (tool == Tool.Pen) style.penColor else style.lineColor).copy(alpha = if (tool == Tool.Pen) style.opacity else 0.4f),
                     size.width * style.width / 600f * (if (tool == Tool.Marker) 4 else 1)
                 )
                 else {
-                    val a = draft.first()
-                    val b = draft.last()
-                    drawRect(
-                        Color(0x554F46E5), Offset(minOf(a.x, b.x), minOf(a.y, b.y)),
-                        Size(kotlin.math.abs(a.x - b.x), kotlin.math.abs(a.y - b.y))
-                    )
+                    val a = line.first()
+                    val b = line.last()
+                    drawRect(Color(0x554F46E5), Offset(minOf(a.x, b.x), minOf(a.y, b.y)), Size(abs(a.x - b.x), abs(a.y - b.y)))
                 }
             }
         }
     }
 
-    tapped?.let { at ->
-        val isNote = tool == Tool.Note
-        Ask(if (isNote) "Note for page ${index + 1}" else "Add text", listOf(if (isNote) "Note" else "Text"), onDismiss = { tapped = null }) {
-            if (it[0].isNotEmpty()) {
-                add(if (isNote) "sticky" else "text", if (isNote) highlightColors[0] else style.penColor, listOf(at.x to at.y), text = it[0])
-                if (isNote) app.db.insert(
-                    "notes", "doc" to doc, "page" to index, "title" to it[0].take(40), "body" to it[0],
-                    "updated" to System.currentTimeMillis()
-                )
-                app.changed()
-            }
+    typing?.let { at ->
+        Ask("Add text", listOf("Text"), onDismiss = { typing = null }) {
+            if (it[0].isNotEmpty()) add("text", style.penColor, listOf(at.x to at.y), text = it[0])
         }
     }
     opened?.let { m ->
@@ -343,51 +522,7 @@ private fun PageView(
             title = { Text("Page ${index + 1}") },
             text = { Text(listOf(m.text, m.comment).filter { it.isNotEmpty() }.joinToString("\n\n").ifEmpty { "Mark" }) },
             confirmButton = { TextButton({ opened = null }) { Text("Close") } },
-            dismissButton = { TextButton({ app.db.delete("marks", m.id); app.changed(); opened = null }) { Text("Delete mark") } }
-        )
-    }
-}
-
-private fun touches(m: Mark, x: Float, y: Float): Boolean {
-    val xs = m.points.map { it.first }
-    val ys = m.points.map { it.second }
-    if (xs.isEmpty()) return false
-    val pad = 0.02f
-    return when (m.type) {
-        "pen" -> m.points.any { kotlin.math.abs(it.first - x) < 0.04f && kotlin.math.abs(it.second - y) < 0.03f }
-        "text" -> x >= xs[0] - pad && x <= xs[0] + 0.4f && kotlin.math.abs(y - ys[0]) < 0.04f
-        "sticky" -> kotlin.math.abs(xs[0] - x) < 0.05f && kotlin.math.abs(ys[0] - y) < 0.04f
-        else -> x >= xs.min() - pad && x <= xs.max() + pad && y >= ys.min() - pad && y <= ys.max() + pad
-    }
-}
-
-private fun DrawScope.stroke(points: List<Offset>, color: Color, width: Float) {
-    val path = Path()
-    path.moveTo(points[0].x, points[0].y)
-    points.drop(1).forEach { path.lineTo(it.x, it.y) }
-    drawPath(path, color, style = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round))
-}
-
-private fun DrawScope.drawMark(m: Mark, measurer: TextMeasurer) {
-    val p = m.points.map { Offset(it.first * size.width, it.second * size.height) }
-    if (p.isEmpty()) return
-    val color = Color(m.color)
-    val a = p.first()
-    val b = p.last()
-    val line = size.width / 300f
-    when (m.type) {
-        "highlight" -> drawRect(color.copy(alpha = 0.45f), a, Size(b.x - a.x, b.y - a.y), blendMode = BlendMode.Multiply)
-        "underline" -> drawLine(color, Offset(a.x, b.y), b, line * 1.5f)
-        "strike" -> drawLine(color, Offset(a.x, (a.y + b.y) / 2), Offset(b.x, (a.y + b.y) / 2), line * 1.5f)
-        "shape" -> drawRect(color, a, Size(b.x - a.x, b.y - a.y), style = Stroke(m.width * size.width))
-        "pen" -> if (p.size > 1) stroke(p, color, m.width * size.width)
-        "sticky" -> {
-            drawCircle(color, size.width / 40f, a)
-            drawCircle(Color(0xFF0F172A), size.width / 40f, a, style = Stroke(line))
-        }
-        "text" -> if (a.x < size.width - 20 && a.y < size.height - 20) drawText(
-            measurer, m.text, a, TextStyle(color = color, fontSize = (size.width * 0.035f).toSp()),
-            size = Size(size.width - a.x, size.height - a.y)
+            dismissButton = { TextButton({ history.remove(app.db, m); app.changed(); opened = null }) { Text("Delete mark") } }
         )
     }
 }
@@ -400,17 +535,15 @@ private fun StyleSheet(app: AppState, style: Style, done: () -> Unit) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
             (if (pen) penColors else highlightColors).forEach { c ->
                 val on = c == (if (pen) style.penColor else style.lineColor)
-                Box(
-                    Modifier.size(48.dp).clip(CircleShape).background(Color(c))
-                        .border(if (on) 4.dp else 0.dp, if (on) MaterialTheme.colorScheme.onSurfaceVariant else Color.Transparent, CircleShape)
-                        .clickable {
-                            if (pen) style.penColor = c
-                            else {
-                                style.lineColor = c
-                                app.prefs.edit().putInt("color", c).apply()
-                            }
-                        }
-                )
+                var circle = Modifier.size(48.dp).clip(CircleShape).background(Color(c))
+                if (on) circle = circle.border(4.dp, MaterialTheme.colorScheme.onSurfaceVariant, CircleShape)
+                Box(circle.clickable {
+                    if (pen) style.penColor = c
+                    else {
+                        style.lineColor = c
+                        app.prefs.edit().putInt("color", c).apply()
+                    }
+                })
             }
         }
         if (style.tool == Tool.Pen || style.tool == Tool.Shape || style.tool == Tool.Marker) {
@@ -426,22 +559,42 @@ private fun StyleSheet(app: AppState, style: Style, done: () -> Unit) {
 }
 
 @Composable
-private fun Navigate(app: AppState, id: Long, file: File, pages: Int, page: Int, marks: List<Mark>, go: (Int) -> Unit) {
+private fun Navigate(app: AppState, id: Long, pdf: Pdf, file: File, page: Int, marks: List<Mark>, go: (Int) -> Unit) {
     var tab by remember { mutableStateOf("Contents") }
     var contents by remember { mutableStateOf<List<Pair<String, Int>>?>(null) }
     LaunchedEffect(Unit) { contents = withContext(Dispatchers.IO) { runCatching { outline(file) }.getOrDefault(emptyList()) } }
     Column(Modifier.padding(16.dp).heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Navigate", fontSize = 20.sp, fontWeight = FontWeight.Bold)
         Chips(listOf("Contents", "Pages", "Bookmarks", "Highlights", "Notes"), tab) { tab = it }
-        val rows: List<Pair<String, Int>> = when (tab) {
-            "Contents" -> contents.orEmpty()
-            "Pages" -> List(pages) { "Page ${it + 1}" + (if (it == page) " (current)" else "") to it }
-            "Bookmarks" -> app.db.bookmarks().filter { it.doc == id }.map { it.title to it.page }
-            "Highlights" -> marks.filter { it.type == "highlight" }.map { it.text.ifEmpty { "Marked area" }.take(60) to it.page }
-            else -> app.db.notes().filter { it.doc == id }.map { it.title to it.page }
+        if (tab == "Pages") {
+            LazyVerticalGrid(
+                GridCells.Adaptive(90.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(pdf.pages) { i ->
+                    var thumb by remember { mutableStateOf<Bitmap?>(null) }
+                    LaunchedEffect(i) { thumb = withContext(Dispatchers.IO) { pdf.render(i, 220) } }
+                    Column(Modifier.clickable { go(i) }, horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            Modifier.fillMaxWidth().aspectRatio(0.72f).background(Color.White).border(
+                                if (i == page) 2.dp else 1.dp,
+                                if (i == page) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                            )
+                        ) { thumb?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize()) } }
+                        Muted("${i + 1}")
+                    }
+                }
+            }
+        } else {
+            val rows: List<Pair<String, Int>> = when (tab) {
+                "Contents" -> contents.orEmpty()
+                "Bookmarks" -> app.db.bookmarks().filter { it.doc == id }.map { it.title to it.page }
+                "Highlights" -> marks.filter { it.type == "highlight" }.map { it.text.ifEmpty { "Marked area" }.take(60) to it.page }
+                else -> app.db.notes().filter { it.doc == id }.map { it.title to it.page }
+            }
+            if (rows.isEmpty()) Muted(if (tab == "Contents" && contents == null) "Loading…" else "Nothing here yet")
+            LazyColumn { items(rows.size) { i -> Setting(rows[i].first, "${rows[i].second + 1}") { go(rows[i].second) } } }
         }
-        if (rows.isEmpty()) Muted(if (tab == "Contents" && contents == null) "Loading…" else "Nothing here yet")
-        LazyColumn { items(rows.size) { i -> Setting(rows[i].first, "${rows[i].second + 1}") { go(rows[i].second) } } }
     }
 }
 
@@ -451,12 +604,13 @@ private fun NotesPanel(app: AppState, id: Long, page: Int) {
     var text by remember(page) { mutableStateOf("") }
     val notes = remember(app.version, page) { app.db.notes().filter { it.doc == id && it.page == page } }
     Column(
-        Modifier.width(320.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.width(320.dp).fillMaxHeight().background(MaterialTheme.colorScheme.surface)
+            .verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Heading("Page ${page + 1} notes")
-        notes.forEach { n -> Box8(onClick = { app.go(Route.NoteEdit(n.id)) }) { Text(n.body) } }
-        Field(text, "Add a note", { text = it }, lines = 4)
+        Text("Page ${page + 1} notes", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        notes.forEach { n -> Text(n.body, Modifier.clickable { app.go(Route.NoteEdit(n.id)) }) }
+        OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), placeholder = { Text("Add to this note") }, minLines = 8)
         Primary("Save note", enabled = text.isNotBlank()) {
             app.db.insert("notes", "doc" to id, "page" to page, "title" to text.take(40), "body" to text, "updated" to System.currentTimeMillis())
             text = ""

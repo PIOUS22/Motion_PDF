@@ -10,7 +10,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -21,10 +20,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -48,6 +46,7 @@ sealed interface Route {
     data class Reader(val doc: Long, val page: Int = -1) : Route
     data class NoteEdit(val note: Long, val doc: Long = 0, val page: Int = 0) : Route
     data class Revise(val deck: String = "") : Route
+    data class Assistant(val doc: Long, val page: Int, val prompt: String = "") : Route
 }
 
 class AppState(val activity: MainActivity) {
@@ -58,6 +57,10 @@ class AppState(val activity: MainActivity) {
     /** Screens read this so they reload after the database changes. */
     var version by mutableIntStateOf(0)
     var theme by mutableStateOf(prefs.getString("theme", "System")!!)
+
+    var font by mutableStateOf(prefs.getString("font", "Inter")!!)
+    private val histories = HashMap<Long, History>()
+    fun history(doc: Long) = histories.getOrPut(doc) { History() }
 
     fun changed() { version++ }
     fun go(route: Route) { stack.add(route) }
@@ -113,7 +116,7 @@ private fun Root(app: AppState) {
         Updater.check(context)
     }
 
-    AppTheme(dark) {
+    AppTheme(dark, app.font) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Box(Modifier.safeDrawingPadding()) {
                 when {
@@ -168,23 +171,32 @@ private fun Main(app: AppState) {
                     Route.Timer -> TimerScreen(app)
                     Route.Flashcards -> FlashcardsScreen(app)
                     is Route.Revise -> ReviseScreen(app, route.deck)
+                    is Route.Assistant -> AssistantScreen(app, route.doc, route.page, route.prompt)
                     Route.Profile -> ProfileScreen(app)
                     Route.Settings -> SettingsScreen(app)
                 }
             }
         }
-        if (route !is Route.Reader && route !is Route.Revise && route !is Route.NoteEdit) BottomBar(app)
+        // the same screens as in the design have the bottom bar; the reader adds its own when controls show
+        val bare = route is Route.Revise || route is Route.Search || route is Route.Assistant ||
+            route is Route.Details || route == Route.Settings || route == Route.Timer || route is Route.Reader
+        if (!bare) BottomBar(app)
     }
 }
 
 @Composable
-private fun BottomBar(app: AppState) {
+fun BottomBar(app: AppState) {
     val tabs = listOf(
         Triple(Route.Home, "Home", Icons.home), Triple(Route.Library, "Library", Icons.library),
         Triple(Route.Notes, "Notes", Icons.notes), Triple(Route.Study, "Study", Icons.study),
         Triple(Route.Profile, "Profile", Icons.profile)
     )
-    val current = app.stack.lastOrNull { r -> tabs.any { it.first == r } }
+    val current = when (app.stack.last()) {
+        is Route.Reader, Route.Folders, Route.Bookmarks, Route.Highlights -> Route.Library
+        is Route.NoteEdit -> Route.Notes
+        Route.Flashcards -> Route.Study
+        else -> app.stack.lastOrNull { r -> tabs.any { it.first == r } }
+    }
     HorizontalDivider()
     Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
         tabs.forEach { (route, label, image) ->
@@ -197,10 +209,11 @@ private fun BottomBar(app: AppState) {
     }
 }
 
+/** The page with a yellow mark, as on the splash design. */
 @Composable
 private fun Logo() {
-    Box(Modifier.size(96.dp).clip(RoundedCornerShape(22.dp)).background(Indigo)) {
-        Image(painterResource(R.drawable.ic_logo), null, Modifier.fillMaxSize())
+    Box(Modifier.size(66.dp, 86.dp).clip(RoundedCornerShape(8.dp)).background(Indigo), Alignment.Center) {
+        Box(Modifier.fillMaxWidth().height(15.dp).background(Color(0xFFFDE047)))
     }
 }
 
@@ -208,9 +221,25 @@ private fun Logo() {
 private fun Splash() {
     Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
         Logo()
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(20.dp))
         Text("Motion Pdf", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
         Muted("Read, mark and revise")
+    }
+}
+
+/** A sketch of a marked page. */
+@Composable
+private fun Illustration() {
+    Surface(Modifier.fillMaxWidth(), shadowElevation = 4.dp) {
+        Column(Modifier.padding(26.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
+            val grey = MaterialTheme.colorScheme.surfaceVariant
+            val yellow = Color(0xFFFDE047)
+            listOf(
+                0.6f to MaterialTheme.colorScheme.onSurface, 1f to grey, 0.92f to yellow,
+                0.97f to grey, 0.7f to yellow, 0.88f to grey
+            ).forEach { (width, color) -> Box(Modifier.fillMaxWidth(width).height(9.dp).background(color)) }
+        }
     }
 }
 
@@ -222,17 +251,17 @@ private fun Onboarding(done: () -> Unit) {
         "Your library works offline" to "PDFs are copied into the app. Your original files are never changed.",
         "Build a study habit" to "Set a daily goal, use the focus timer and revise cards when they are due."
     )
-    Column(Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().padding(20.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.End) { Secondary("Skip", onClick = done) }
-        Column(Modifier.weight(1f), Arrangement.Center, Alignment.CenterHorizontally) {
-            Logo()
-            Spacer(Modifier.height(32.dp))
-            Text(pages[step].first, fontSize = 24.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        Column(Modifier.weight(1f), Arrangement.Center) {
+            Illustration()
+            Spacer(Modifier.height(28.dp))
+            Text(pages[step].first, fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(16.dp))
-            Text(pages[step].second, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(pages[step].second, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Muted("Step ${step + 1} of 3")
-        Spacer(Modifier.height(8.dp))
-        Primary(if (step == 2) "Get started" else "Next", Modifier.fillMaxWidth()) { if (step == 2) done() else step++ }
+        Muted("Step ${step + 1} of 3", Modifier.align(Alignment.CenterHorizontally))
+        Spacer(Modifier.height(12.dp))
+        Primary("Next", Modifier.fillMaxWidth()) { if (step == 2) done() else step++ }
     }
 }

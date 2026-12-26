@@ -1,0 +1,105 @@
+package com.piash.motionpdf
+
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import kotlin.math.abs
+
+private class Change(val mark: Mark, val added: Boolean)
+
+/** Undo and redo for one document. Lasts until the app is closed. */
+class History {
+    private val done = mutableStateListOf<Change>()
+    private val undone = mutableStateListOf<Change>()
+    val canUndo get() = done.isNotEmpty()
+    val canRedo get() = undone.isNotEmpty()
+
+    fun add(db: Db, mark: Mark) = record(Change(mark.copy(id = db.addMark(mark)), true))
+
+    fun remove(db: Db, mark: Mark) {
+        db.delete("marks", mark.id)
+        record(Change(mark, false))
+    }
+
+    fun undo(db: Db) {
+        val change = done.removeLastOrNull() ?: return
+        if (change.added) db.delete("marks", change.mark.id) else db.addMark(change.mark, keepId = true)
+        undone.add(change)
+    }
+
+    fun redo(db: Db) {
+        val change = undone.removeLastOrNull() ?: return
+        if (change.added) db.addMark(change.mark, keepId = true) else db.delete("marks", change.mark.id)
+        done.add(change)
+    }
+
+    private fun record(change: Change) {
+        done.add(change)
+        undone.clear()
+        if (done.size > 100) done.removeAt(0)
+    }
+}
+
+/** Highlights, underlines and strikeouts hold one pair of corners per line. */
+fun touches(m: Mark, x: Float, y: Float): Boolean {
+    if (m.points.isEmpty()) return false
+    val (px, py) = m.points[0]
+    val pad = 0.015f
+    return when (m.type) {
+        "pen" -> m.points.any { abs(it.first - x) < 0.04f && abs(it.second - y) < 0.03f }
+        "text" -> x >= px - pad && x <= px + 0.4f && abs(y - py) < 0.04f
+        "sticky" -> abs(px - x) < 0.05f && abs(py - y) < 0.04f
+        else -> m.points.chunked(2).any { pair ->
+            val a = pair.first()
+            val b = pair.last()
+            x >= minOf(a.first, b.first) - pad && x <= maxOf(a.first, b.first) + pad &&
+                y >= minOf(a.second, b.second) - pad && y <= maxOf(a.second, b.second) + pad
+        }
+    }
+}
+
+fun DrawScope.stroke(points: List<Offset>, color: Color, width: Float) {
+    val path = Path()
+    path.moveTo(points[0].x, points[0].y)
+    points.drop(1).forEach { path.lineTo(it.x, it.y) }
+    drawPath(path, color, style = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round))
+}
+
+fun DrawScope.drawMark(m: Mark, measurer: TextMeasurer) {
+    val p = m.points.map { Offset(it.first * size.width, it.second * size.height) }
+    if (p.isEmpty()) return
+    val color = Color(m.color)
+    val a = p.first()
+    val b = p.last()
+    val line = size.width / 300f
+    val lines = p.chunked(2).filter { it.size == 2 }
+    when (m.type) {
+        "highlight" -> lines.forEach { (s, e) ->
+            drawRect(color.copy(alpha = 0.45f), s, Size(e.x - s.x, e.y - s.y), blendMode = BlendMode.Multiply)
+        }
+        "underline" -> lines.forEach { (s, e) -> drawLine(color, Offset(s.x, e.y), e, line * 1.5f) }
+        "strike" -> lines.forEach { (s, e) ->
+            drawLine(color, Offset(s.x, (s.y + e.y) / 2), Offset(e.x, (s.y + e.y) / 2), line * 1.5f)
+        }
+        "shape" -> drawRect(color, a, Size(b.x - a.x, b.y - a.y), style = Stroke(m.width * size.width))
+        "pen" -> if (p.size > 1) stroke(p, color, m.width * size.width)
+        "sticky" -> {
+            drawCircle(color, size.width / 40f, a)
+            drawCircle(Color(0xFF0F172A), size.width / 40f, a, style = Stroke(line))
+        }
+        "text" -> if (a.x < size.width - 20 && a.y < size.height - 20) drawText(
+            measurer, m.text, a, TextStyle(color = color, fontSize = (size.width * 0.035f).toSp()),
+            size = Size(size.width - a.x, size.height - a.y)
+        )
+    }
+}

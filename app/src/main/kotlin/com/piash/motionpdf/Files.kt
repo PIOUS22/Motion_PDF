@@ -78,6 +78,15 @@ fun importPdf(context: Context, db: Db, uri: Uri, subject: String, folder: Strin
     }
 }
 
+/** Puts a fresh copy behind an existing document, keeping its highlights and notes. */
+fun replacePdf(context: Context, uri: Uri, name: String) {
+    val temp = File(context.cacheDir, "replace.pdf")
+    context.contentResolver.openInputStream(uri)!!.use { input -> temp.outputStream().use { input.copyTo(it) } }
+    Pdf(temp).close() // throws if it is not a readable PDF
+    temp.copyTo(File(pdfDir(context), name), overwrite = true)
+    temp.delete()
+}
+
 fun backup(context: Context, db: Db, target: Uri) {
     db.close() // flushes everything to the database file
     ZipOutputStream(context.contentResolver.openOutputStream(target, "wt")!!).use { zip ->

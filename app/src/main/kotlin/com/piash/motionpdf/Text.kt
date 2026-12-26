@@ -6,6 +6,7 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineNode
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.PDFTextStripperByArea
+import com.tom_roush.pdfbox.text.TextPosition
 import java.io.File
 
 private fun <T> open(file: File, block: (PDDocument) -> T): T =
@@ -17,6 +18,58 @@ fun pageTexts(file: File): List<String> = open(file) { doc ->
         stripper.startPage = it
         stripper.endPage = it
         stripper.getText(doc)
+    }
+}
+
+/** Text of pages first..last (0-based, inclusive). */
+fun textOfPages(file: File, first: Int, last: Int): String = open(file) { doc ->
+    val stripper = PDFTextStripper()
+    stripper.startPage = first + 1
+    stripper.endPage = last + 1
+    stripper.getText(doc).trim()
+}
+
+/** A word and its box, as fractions of the page. */
+data class Word(val text: String, val left: Float, val top: Float, val right: Float, val bottom: Float)
+
+/** Keeps the document open while reading, so selecting text on a long book stays quick. */
+class PageWords(private val file: File) {
+    private var doc: PDDocument? = null
+    private var closed = false
+    private val cache = HashMap<Int, List<Word>>()
+
+    @Synchronized
+    fun words(page: Int): List<Word> {
+        if (closed) return emptyList()
+        return cache.getOrPut(page) {
+            val d = doc ?: PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).also { doc = it }
+            val found = mutableListOf<Word>()
+            val stripper = object : PDFTextStripper() {
+                override fun writeString(text: String, textPositions: MutableList<TextPosition>) {
+                    val a = textPositions.firstOrNull() ?: return
+                    val b = textPositions.last()
+                    val w = a.pageWidth
+                    val h = a.pageHeight
+                    val height = textPositions.maxOf { it.heightDir }
+                    found += Word(
+                        text, a.xDirAdj / w, (a.yDirAdj - height * 1.4f) / h,
+                        (b.xDirAdj + b.widthDirAdj) / w, (a.yDirAdj + height * 0.45f) / h
+                    )
+                }
+            }
+            stripper.sortByPosition = true
+            stripper.startPage = page + 1
+            stripper.endPage = page + 1
+            stripper.getText(d)
+            found
+        }
+    }
+
+    @Synchronized
+    fun close() {
+        closed = true
+        doc?.close()
+        doc = null
     }
 }
 

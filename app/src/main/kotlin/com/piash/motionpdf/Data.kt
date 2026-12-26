@@ -104,10 +104,15 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, 1) {
         x.toFloat() to y.toFloat()
     }
 
-    fun addMark(m: Mark) = insert(
-        "marks", "doc" to m.doc, "page" to m.page, "type" to m.type, "color" to m.color, "width" to m.width,
-        "points" to m.points.joinToString(";") { "${it.first},${it.second}" }, "text" to m.text, "comment" to m.comment
-    )
+    /** keepId puts a mark back with its old id, which undo and redo rely on. */
+    fun addMark(m: Mark, keepId: Boolean = false): Long {
+        val row = mutableListOf<Pair<String, Any>>(
+            "doc" to m.doc, "page" to m.page, "type" to m.type, "color" to m.color, "width" to m.width,
+            "points" to m.points.joinToString(";") { "${it.first},${it.second}" }, "text" to m.text, "comment" to m.comment
+        )
+        if (keepId) row += "id" to m.id
+        return insert("marks", *row.toTypedArray())
+    }
 
     fun bookmarks(): List<Bookmark> = list("SELECT * FROM bookmarks ORDER BY doc, page") {
         Bookmark(it.getLong(0), it.getLong(1), it.getInt(2), it.getString(3), it.getString(4))
