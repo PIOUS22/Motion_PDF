@@ -59,7 +59,7 @@ import java.io.File
 import kotlin.math.abs
 
 private enum class Tool(val label: String, val icon: ImageVector) {
-    Select("Select", Icons.select), Highlight("Highlight", Icons.highlight), Underline("Underline", Icons.underline),
+    Select("Select", Icons.select), EditText("Edit text", Icons.edit), Highlight("Highlight", Icons.highlight), Underline("Underline", Icons.underline),
     Strike("Strikeout", Icons.strike), Pen("Pen", Icons.pen), Marker("Marker", Icons.marker),
     Eraser("Eraser", Icons.eraser), Shape("Shape", Icons.shape), Text("Text", Icons.text), Note("Note", Icons.note)
 }
@@ -212,7 +212,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                             IconButton(
                                 {
                                     selection = null
-                                    if (on && t != Tool.Select && t != Tool.Eraser && t != Tool.Note) sheet = "style" else style.tool = t
+                                    if (on && t != Tool.Select && t != Tool.Eraser && t != Tool.Note && t != Tool.EditText) sheet = "style" else style.tool = t
                                 },
                                 Modifier.clip(RoundedCornerShape(8.dp))
                                     .background(if (on) MaterialTheme.colorScheme.primary else Color.Transparent)
@@ -268,7 +268,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                 ) {
                     val width = maxWidth * zoom
                     val px = with(LocalDensity.current) { width.toPx() }.toInt().coerceIn(1, 2200)
-                    val free = style.tool == Tool.Select
+                    val free = style.tool == Tool.Select || style.tool == Tool.EditText
                     val view: @Composable (Int) -> Unit = { i ->
                         PageView(
                             app, pdf, file, words, history, id, i, px, tint, marks.filter { it.page == i }, style,
@@ -343,7 +343,11 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
         }
     }
     replacing?.let { s ->
-        Ask("Edit text", listOf("New text"), listOf(s.text), onDismiss = { replacing = null }) { replace(s, it[0]) }
+        TextEditor(Mark(0, id, s.page, "replace", 0xFF0F172A.toInt(), 1f, s.corners, s.text, ""), { replacing = null }) {
+            history.add(app.db, it)
+            app.changed()
+            selection = null
+        }
     }
     if (sheet == "style") ModalBottomSheet({ sheet = "" }) { StyleSheet(app, style) { sheet = "" } }
     if (sheet == "navigate") ModalBottomSheet({ sheet = "" }) {
@@ -458,6 +462,7 @@ private fun PageView(
     var press by remember { mutableIntStateOf(0) }
     var typing by remember { mutableStateOf<Offset?>(null) }
     var opened by remember { mutableStateOf<Mark?>(null) }
+    var editing by remember { mutableStateOf<Mark?>(null) } // id 0 = a line not changed before
     val measurer = rememberTextMeasurer()
     val patches = remember(marks, ratio) {
         marks.filter { it.type == "replace" }.mapNotNull { m -> patchBitmap(m, ratio)?.let { m to it.asImageBitmap() } }
@@ -497,6 +502,17 @@ private fun PageView(
                             Tool.Text -> typing = Offset(x, y)
                             Tool.Note -> onNote(Draft(index, x, y, null))
                             Tool.Select -> opened = hit
+                            Tool.EditText -> {
+                                val own = marks.lastOrNull { (it.type == "replace" || it.type == "text") && touches(it, x, y) }
+                                if (own != null) editing = own
+                                else scope.launch {
+                                    val found = withContext(Dispatchers.IO) { runCatching { words.words(index) }.getOrDefault(emptyList()) }
+                                    val line = lineAt(found, x, y)
+                                    if (line != null) editing =
+                                        Mark(0, doc, index, "replace", 0xFF0F172A.toInt(), 1f, line.second, line.first, "")
+                                    else toast(context, if (found.isEmpty()) "This page has no editable text" else "Tap on a line of text")
+                                }
+                            }
                             else -> {}
                         }
                     }
@@ -517,7 +533,7 @@ private fun PageView(
                     )
                 }
                 .pointerInput(tool) {
-                    if (tool in listOf(Tool.Select, Tool.Eraser, Tool.Text, Tool.Note)) return@pointerInput
+                    if (tool in listOf(Tool.Select, Tool.EditText, Tool.Eraser, Tool.Text, Tool.Note)) return@pointerInput
                     detectDragGestures(
                         onDragStart = { line = listOf(it) },
                         onDragCancel = { line = emptyList() },
@@ -584,6 +600,12 @@ private fun PageView(
     typing?.let { at ->
         Ask("Add text", listOf("Text"), onDismiss = { typing = null }) {
             if (it[0].isNotEmpty()) add("text", style.penColor, listOf(at.x to at.y), text = it[0])
+        }
+    }
+    editing?.let { m ->
+        TextEditor(m, { editing = null }) { changed ->
+            if (m.id == 0L) history.add(app.db, changed) else history.swap(app.db, m, changed)
+            app.changed()
         }
     }
     opened?.let { m ->

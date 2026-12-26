@@ -15,7 +15,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import kotlin.math.abs
 
-private class Change(val mark: Mark, val added: Boolean)
+/** old was taken away, new was put in; either may be missing. */
+private class Change(val old: Mark?, val new: Mark?)
 
 /** Undo and redo for one document. Lasts until the app is closed. */
 class History {
@@ -24,22 +25,29 @@ class History {
     val canUndo get() = done.isNotEmpty()
     val canRedo get() = undone.isNotEmpty()
 
-    fun add(db: Db, mark: Mark) = record(Change(mark.copy(id = db.addMark(mark)), true))
+    fun add(db: Db, mark: Mark) = record(Change(null, mark.copy(id = db.addMark(mark))))
 
     fun remove(db: Db, mark: Mark) {
         db.delete("marks", mark.id)
-        record(Change(mark, false))
+        record(Change(mark, null))
+    }
+
+    fun swap(db: Db, old: Mark, new: Mark) {
+        db.delete("marks", old.id)
+        record(Change(old, new.copy(id = db.addMark(new))))
     }
 
     fun undo(db: Db) {
         val change = done.removeLastOrNull() ?: return
-        if (change.added) db.delete("marks", change.mark.id) else db.addMark(change.mark, keepId = true)
+        change.new?.let { db.delete("marks", it.id) }
+        change.old?.let { db.addMark(it, keepId = true) }
         undone.add(change)
     }
 
     fun redo(db: Db) {
         val change = undone.removeLastOrNull() ?: return
-        if (change.added) db.addMark(change.mark, keepId = true) else db.delete("marks", change.mark.id)
+        change.old?.let { db.delete("marks", it.id) }
+        change.new?.let { db.addMark(it, keepId = true) }
         done.add(change)
     }
 

@@ -132,6 +132,11 @@ class MainActivity : ComponentActivity() {
         setContent { Root(app) }
     }
 
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch { Updater.check(this@MainActivity) }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         openFrom(intent)
@@ -197,7 +202,6 @@ private fun Root(app: AppState) {
         delay(600)
         splash = false
         if (!app.checking) app.sync()
-        Updater.check(context)
     }
 
     AppTheme(dark, app.font) {
@@ -237,9 +241,38 @@ private fun Root(app: AppState) {
                     app.needsSetup != null -> SetupProfile(app, app.needsSetup!!) { app.needsSetup = null; app.changed() }
                     else -> Main(app)
                 }
+                if (!splash && onboarded) UpdatePopup(app)
             }
         }
     }
+}
+
+/** Asks to update as soon as a newer release is found. */
+@Composable
+private fun UpdatePopup(app: AppState) {
+    val release = Updater.release ?: return
+    if (Updater.later == release.code) return
+    val context = LocalContext.current
+    val progress = Updater.progress
+    AlertDialog(
+        onDismissRequest = { Updater.later = release.code },
+        title = { Text("Update available") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Motion Pdf ${release.name} is ready. Your files and notes stay as they are.")
+                if (progress != null) {
+                    LinearProgressIndicator({ progress }, Modifier.fillMaxWidth())
+                    Muted("Downloading ${(progress * 100).toInt()}%")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton({ app.activity.lifecycleScope.launch { Updater.downloadAndInstall(context) } }, enabled = progress == null) {
+                Text("Update now")
+            }
+        },
+        dismissButton = { TextButton({ Updater.later = release.code }) { Text("Later") } }
+    )
 }
 
 @Composable

@@ -55,9 +55,15 @@ Free projects pause after about a week without use; restore them from the Supaba
 Needs your own Anthropic API key (Settings > AI settings). API use is billed to you.
 The key stays on the phone and is left out of backups.
 
+## Update alerts
+
+The app checks each time it opens and about every 15 minutes in the background. A new release shows a
+pop-up notification and an Update dialog. Android may delay background checks to save battery.
+
 ## PDF editing
 
-- **Edit text / Remove text**: press and hold a word, drag to the end, then choose it. The old text is
+- **Edit text tool**: tap a line to change its words, colour, size or bold. Tap it again to edit again.
+- **Edit text / Remove text** for part of a line: press and hold a word, drag to the end, then choose it. The old text is
   covered, not erased from the file, so do not use it to hide private details.
 - **Save** makes the edits part of the PDF kept in the app. This cannot be undone.
 - **Save as copy** adds a second document to the library with the same edits, still editable.

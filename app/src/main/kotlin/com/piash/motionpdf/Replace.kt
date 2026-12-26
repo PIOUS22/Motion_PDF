@@ -27,7 +27,10 @@ fun patchBitmap(m: Mark, ratio: Float): Bitmap? {
     if (words.isEmpty()) return bitmap
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = m.color
-        textSize = (py(lines[0][1].second) - py(lines[0][0].second)) * 0.7f
+        // width holds the chosen size (1 = as the old line); below zero means bold
+        val size = if (m.width == 0f) 1f else kotlin.math.abs(m.width)
+        textSize = (py(lines[0][1].second) - py(lines[0][0].second)) * 0.7f * size
+        if (m.width < 0f) typeface = android.graphics.Typeface.DEFAULT_BOLD
     }
     // fill the selected lines in order, making the letters smaller until the words fit
     fun wrap(): List<String> {

@@ -42,16 +42,25 @@ class App : Application() {
             previous?.uncaughtException(thread, error)
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel("main", "Updates and revision", NotificationManager.IMPORTANCE_DEFAULT)
+            NotificationChannel("main", "Study and account", NotificationManager.IMPORTANCE_DEFAULT)
+        )
+        // high importance makes a new version slide down from the top of the screen
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel("updates", "App updates", NotificationManager.IMPORTANCE_HIGH)
         )
         val request = PeriodicWorkRequestBuilder<CheckWorker>(6, TimeUnit.HOURS)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build()
         WorkManager.getInstance(this).enqueueUniquePeriodicWork("check", ExistingPeriodicWorkPolicy.KEEP, request)
+        // 15 minutes is the shortest repeat Android allows
+        val update = PeriodicWorkRequestBuilder<UpdateWorker>(15, TimeUnit.MINUTES)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .build()
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork("update", ExistingPeriodicWorkPolicy.KEEP, update)
     }
 }
 
-fun notify(context: Context, id: Int, title: String, text: String, kind: String? = null) {
+fun notify(context: Context, id: Int, title: String, text: String, kind: String? = null, channel: String = "main") {
     val prefs = context.getSharedPreferences("prefs", 0)
     if (!prefs.getBoolean("notifications", true)) return
     if (kind != null && !prefs.getBoolean(kind, kind != "n_sync" && kind != "n_news")) return
@@ -62,8 +71,10 @@ fun notify(context: Context, id: Int, title: String, text: String, kind: String?
     )
     try {
         manager.notify(
-            id, NotificationCompat.Builder(context, "main").setSmallIcon(R.drawable.ic_logo)
-                .setContentTitle(title).setContentText(text).setContentIntent(open).setAutoCancel(true).build()
+            id, NotificationCompat.Builder(context, channel).setSmallIcon(R.drawable.ic_logo)
+                .setContentTitle(title).setContentText(text).setContentIntent(open).setAutoCancel(true)
+                .setPriority(if (channel == "updates") NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+                .build()
         )
     } catch (_: SecurityException) {
         // permission was withdrawn
@@ -106,9 +117,19 @@ class CheckWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             prefs.edit().putLong("backedUp", System.currentTimeMillis()).apply()
         }
         db.close()
+        Result.success()
+    }
+}
+
+/** Looks for a new release, even when the app is closed, and announces each one once. */
+class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val prefs = applicationContext.getSharedPreferences("prefs", 0)
         val release = runCatching { newerRelease(BuildConfig.GITHUB_REPO, BuildConfig.VERSION_CODE) }.getOrNull()
         if (release != null && prefs.getInt("notified", 0) != release.code) {
-            notify(applicationContext, 1, "Motion Pdf ${release.name} is available", "Open the app and tap Update")
+            notify(
+                applicationContext, 1, "Motion Pdf ${release.name} is available", "Tap to update", channel = "updates"
+            )
             prefs.edit().putInt("notified", release.code).apply()
         }
         Result.success()
@@ -116,6 +137,8 @@ class CheckWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
 }
 
 object Updater {
+    /** The version the person answered "Later" to, so the pop-up waits for the next app start. */
+    var later by mutableStateOf(0)
     var release by mutableStateOf<Release?>(null)
     var progress by mutableStateOf<Float?>(null)
 

@@ -113,6 +113,7 @@ object Icons {
     val shape = icon("M4 4 H14 V14 H4 Z M15 10 A5 5 0 1 0 15.01 10 Z")
     val text = icon("M5 5 H19 M12 5 V20")
     val note = icon("M5 4 H19 V14 L14 20 H5 Z M19 14 H14 V20")
+    val edit = icon("M4 20 H9 L19 10 L14 5 L4 15 Z M12 7 L17 12 M13 20 H20")
     val pages = icon("M4 4 H10 V10 H4 Z M14 4 H20 V10 H14 Z M4 14 H10 V20 H4 Z M14 14 H20 V20 H14 Z")
     val scroll = icon("M6 3 H18 V10 H6 Z M6 14 H18 V21 H6 Z")
     val single = icon("M6 4 H18 V20 H6 Z")
