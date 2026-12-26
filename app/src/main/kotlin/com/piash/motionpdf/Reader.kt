@@ -47,6 +47,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -99,6 +101,9 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
 
     val scope = rememberCoroutineScope()
     val export = rememberExport(app, doc)
+    var saving by remember { mutableStateOf("") } // "", "choose" or "confirm"
+    var busy by remember { mutableStateOf(false) }
+    var replacing by remember { mutableStateOf<Selection?>(null) }
     val clipboard = LocalClipboardManager.current
     val words = remember(attempt) { PageWords(file) }
     DisposableEffect(words) { onDispose { words.close() } }
@@ -132,6 +137,20 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
         continuous = value
         app.prefs.edit().putBoolean("continuous", value).apply()
         if (value) scope.launch { list.scrollToItem(page) }
+    }
+    fun runSave(done: String, work: () -> Unit) {
+        busy = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching(work) }
+            busy = false
+            result.onSuccess { toast(context, done) }.onFailure { toast(context, "Could not save: ${it.message}") }
+            app.changed()
+        }
+    }
+    fun replace(s: Selection, text: String) {
+        history.add(app.db, Mark(0, id, s.page, "replace", 0xFF0F172A.toInt(), 0f, s.corners, text, ""))
+        app.changed()
+        selection = null
     }
     fun markSelection(s: Selection, type: String, color: Int, comment: String = "") {
         track(context, "Highlights")
@@ -180,7 +199,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                             DropdownMenuItem({ Text("Focus mode") }, { menu = false; controls = false; style.tool = Tool.Select })
                             DropdownMenuItem({ Text("Study assistant") }, { menu = false; app.go(Route.Assistant(id, page)) })
                             DropdownMenuItem({ Text("Edit pages") }, { menu = false; app.go(Route.Pages(id)) })
-                            DropdownMenuItem({ Text("Save PDF with marks") }, { menu = false; export() })
+                            DropdownMenuItem({ Text("Save or export") }, { menu = false; saving = "choose" })
                             DropdownMenuItem({ Text("Document details") }, { menu = false; app.go(Route.Details(id)) })
                         }
                     }
@@ -203,6 +222,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                     VerticalDivider(Modifier.height(28.dp))
                     IconButton({ history.undo(app.db); app.changed() }, enabled = history.canUndo) { Icon(Icons.undo, "Undo") }
                     IconButton({ history.redo(app.db); app.changed() }, enabled = history.canRedo) { Icon(Icons.redo, "Redo") }
+                    TextButton({ saving = "choose" }, enabled = !busy) { Text("Save", fontWeight = FontWeight.Bold) }
                 }
                 HorizontalDivider()
                 selection?.let { s ->
@@ -211,6 +231,8 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                             .horizontalScroll(rememberScrollState())
                     ) {
                         listOf<Pair<String, () -> Unit>>(
+                            "Edit text" to { replacing = s },
+                            "Remove text" to { replace(s, "") },
                             "Highlight" to { markSelection(s, "highlight", style.lineColor) },
                             "Underline" to { markSelection(s, "underline", style.lineColor) },
                             "Copy" to { clipboard.setText(AnnotatedString(s.text)); selection = null },
@@ -300,6 +322,29 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
         }
     }
 
+    if (saving == "choose") Choose(
+        "Save your edits", listOf("Save", "Save as copy", "Export to phone"), { if (saving == "choose") saving = "" }
+    ) {
+        when (it) {
+            "Save" -> if (marks.isEmpty()) toast(context, "There are no new edits to save") else saving = "confirm"
+            "Save as copy" -> runSave("Copy added to your library") { saveCopy(context, app, doc) }
+            else -> export()
+        }
+    }
+    if (saving == "confirm") Confirm(
+        "Save into this PDF?",
+        "Your edits become part of the pages. You cannot undo or erase them afterwards. Use Save as copy to keep them editable.",
+        "Save", { saving = "" }
+    ) {
+        runSave("Saved") {
+            saveIntoDocument(context, app, doc)
+            history.clear()
+            attempt++ // open the new file
+        }
+    }
+    replacing?.let { s ->
+        Ask("Edit text", listOf("New text"), listOf(s.text), onDismiss = { replacing = null }) { replace(s, it[0]) }
+    }
     if (sheet == "style") ModalBottomSheet({ sheet = "" }) { StyleSheet(app, style) { sheet = "" } }
     if (sheet == "navigate") ModalBottomSheet({ sheet = "" }) {
         Navigate(app, id, pdf, file, page, marks) { sheet = ""; show(it) }
@@ -405,8 +450,8 @@ private fun PageView(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
-    val ratio = remember(index) { pdf.ratio(index) }
-    LaunchedEffect(index, px) { bitmap = withContext(Dispatchers.IO) { pdf.render(index, px) } }
+    val ratio = remember(pdf, index) { pdf.ratio(index) }
+    LaunchedEffect(pdf, index, px) { bitmap = withContext(Dispatchers.IO) { pdf.render(index, px) } }
     var line by remember { mutableStateOf<List<Offset>>(emptyList()) }
     var from by remember { mutableStateOf<Offset?>(null) }
     var to by remember { mutableStateOf<Offset?>(null) }
@@ -414,6 +459,9 @@ private fun PageView(
     var typing by remember { mutableStateOf<Offset?>(null) }
     var opened by remember { mutableStateOf<Mark?>(null) }
     val measurer = rememberTextMeasurer()
+    val patches = remember(marks, ratio) {
+        marks.filter { it.type == "replace" }.mapNotNull { m -> patchBitmap(m, ratio)?.let { m to it.asImageBitmap() } }
+    }
     val tool = style.tool
 
     LaunchedEffect(press, from, to) {
@@ -504,7 +552,15 @@ private fun PageView(
                     }
                 }
         ) {
-            marks.forEach { drawMark(it, measurer) }
+            patches.forEach { (m, picture) ->
+                val (a, b) = bounds(m) ?: return@forEach
+                drawImage(
+                    picture, dstOffset = IntOffset((a.first * size.width).toInt(), (a.second * size.height).toInt()),
+                    dstSize = IntSize(((b.first - a.first) * size.width).toInt(), ((b.second - a.second) * size.height).toInt()),
+                    colorFilter = tintFilter(tint)
+                )
+            }
+            marks.filter { it.type != "replace" }.forEach { drawMark(it, measurer) }
             selection?.corners?.chunked(2)?.forEach { (a, b) ->
                 drawRect(
                     Color(0x6693C5FD), Offset(a.first * size.width, a.second * size.height),

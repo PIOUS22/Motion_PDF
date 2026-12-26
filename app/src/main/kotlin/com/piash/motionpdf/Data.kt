@@ -126,6 +126,10 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, 3) {
     fun setTombstone(kind: String, uid: String, t: Long) =
         writableDatabase.execSQL("INSERT OR REPLACE INTO tombstones VALUES(?,?,?)", arrayOf(kind, uid, t))
 
+    fun forgetTombstones(kind: String, uids: List<String>) = uids.forEach {
+        writableDatabase.execSQL("DELETE FROM tombstones WHERE kind=? AND uid=?", arrayOf(kind, it))
+    }
+
     fun changedSince(time: Long): Int =
         listOf("docs", "marks", "bookmarks", "notes", "cards").sumOf { number("SELECT COUNT(*) FROM $it WHERE updated>?", time) } +
             number("SELECT COUNT(*) FROM tombstones WHERE kind<>'doc' AND t>?", time)

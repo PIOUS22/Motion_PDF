@@ -45,18 +45,78 @@ private fun textBitmap(m: Mark): Bitmap? {
     return bitmap
 }
 
+/** Writes the document with its marks drawn into the pages. */
+private fun writeMarked(context: Context, app: AppState, doc: Doc, out: java.io.OutputStream) {
+    val source = File(pdfDir(context), doc.file)
+    val pages = Pdf(source)
+    try {
+        exportPdf(source, app.db.marks(doc.id), out) { pdf, mark ->
+            val picture = if (mark.type == "replace") patchBitmap(mark, pages.ratio(mark.page)) else textBitmap(mark)
+            picture?.let { LosslessFactory.createFromImage(pdf, it) }
+        }
+    } finally {
+        pages.close()
+    }
+}
+
 private fun exportTo(context: Context, app: AppState, doc: Doc, target: Uri) {
     val temp = File(context.cacheDir, "export.pdf")
     try {
-        temp.outputStream().use { out ->
-            exportPdf(File(pdfDir(context), doc.file), app.db.marks(doc.id), out) { pdf, mark ->
-                textBitmap(mark)?.let { LosslessFactory.createFromImage(pdf, it) }
-            }
-        }
+        temp.outputStream().use { writeMarked(context, app, doc, it) }
         context.contentResolver.openOutputStream(target, "wt")!!.use { out -> temp.inputStream().use { it.copyTo(out) } }
     } finally {
         temp.delete()
     }
+}
+
+private fun newUid() = UUID.randomUUID().toString().replace("-", "")
+
+/**
+ * Save: makes the edits part of this PDF. The new file is written and checked first,
+ * so a failure leaves the old one as it was.
+ */
+fun saveIntoDocument(context: Context, app: AppState, doc: Doc) {
+    val db = app.db
+    val marks = db.marks(doc.id)
+    val file = File(pdfDir(context), doc.file)
+    val temp = File(pdfDir(context), "${doc.file}.tmp")
+    try {
+        temp.outputStream().use { writeMarked(context, app, doc, it) }
+        Pdf(temp).close()
+        check(temp.renameTo(file)) { "The file could not be replaced" }
+    } finally {
+        temp.delete()
+    }
+    val now = System.currentTimeMillis()
+    val old = db.uid("docs", doc.id)
+    val markIds = marks.map { db.uid("marks", it.id) }
+    marks.forEach { db.delete("marks", it.id) }
+    // other phones still hold the old file, so they must keep these marks
+    db.forgetTombstones("highlights", markIds)
+    if (old.isNotEmpty()) {
+        // the changed file is a new file to cloud sync, and the old one must not come back here
+        db.setTombstone("doc", old, now)
+        db.setDocUid(doc.id, newUid())
+    }
+    db.update("docs", doc.id, "size" to file.length(), "updated" to now)
+    db.bookmarks().filter { it.doc == doc.id }.forEach { db.update("bookmarks", it.id, "updated" to now) }
+}
+
+/** Save as copy: a second document with the same edits, which can still be changed. */
+fun saveCopy(context: Context, app: AppState, doc: Doc): String {
+    val db = app.db
+    val target = File(pdfDir(context), "${UUID.randomUUID()}.pdf")
+    File(pdfDir(context), doc.file).copyTo(target)
+    val name = "${doc.name} (copy)"
+    val id = db.insert(
+        "docs", "name" to name, "file" to target.name, "pages" to doc.pages, "size" to target.length(),
+        "subject" to doc.subject, "folder" to doc.folder, "added" to System.currentTimeMillis(), "uid" to newUid()
+    )
+    db.marks(doc.id).forEach { db.addMark(it.copy(doc = id)) }
+    db.bookmarks().filter { it.doc == doc.id }.forEach {
+        db.insert("bookmarks", "doc" to id, "page" to it.page, "title" to it.title, "note" to it.note)
+    }
+    return name
 }
 
 /** A button that saves a copy of the PDF with all marks written into it. */
@@ -72,7 +132,7 @@ fun rememberExport(app: AppState, doc: Doc): () -> Unit {
                 .onFailure { toast(context, "Could not save: ${it.message}") }
         }
     }
-    return { save.launch("${doc.name} (marked).pdf") }
+    return { save.launch("${doc.name} (edited).pdf") }
 }
 
 /** Saves the planned pages as a new document and carries over marks and bookmarks. */

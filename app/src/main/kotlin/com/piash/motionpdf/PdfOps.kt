@@ -118,6 +118,17 @@ private fun PDPageContentStream.draw(
             val dy = dx * place.width / place.height
             path(corners(x - dx / 2 to y - dy / 2, x + dx / 2 to y + dy / 2)); closePath(); fill()
         }
+        "replace" -> {
+            val image = textImage(doc, m)
+            val box = bounds(m)
+            if (image != null && box != null) {
+                val (from, to) = box
+                val (ox, oy) = place.at(from.first, to.second)
+                val (rx, ry) = place.at(to.first, to.second)
+                val (ux, uy) = place.at(from.first, from.second)
+                drawImage(image, Matrix(rx - ox, ry - oy, ux - ox, uy - oy, ox, oy))
+            }
+        }
         "text" -> {
             val image = textImage(doc, m)
             if (image != null) {
@@ -169,7 +180,7 @@ fun buildPdf(plan: List<PagePlan>, target: File) {
 fun turned(m: Mark, turn: Int): Mark {
     var points = m.points
     repeat((turn / 90) % 4) { points = points.map { (x, y) -> 1 - y to x } }
-    if (m.type == "highlight" || m.type == "underline" || m.type == "strike" || m.type == "shape") {
+    if (m.type == "highlight" || m.type == "underline" || m.type == "strike" || m.type == "shape" || m.type == "replace") {
         points = points.chunked(2).flatMap { pair ->
             val a = pair.first()
             val b = pair.last()

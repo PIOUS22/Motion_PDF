@@ -351,7 +351,7 @@ fun SearchScreen(app: AppState, only: Long) {
             }
             if (filter == "All" || filter == "Highlights") app.db.marks().forEach { m ->
                 val s = m.text + " " + m.comment
-                if (m.doc in docs && s.contains(q, true)) found += Hit(m.doc, m.page, "Highlight", snippet(s))
+                if (m.doc in docs && s.contains(q, true)) found += Hit(m.doc, m.page, if (m.type == "replace") "Edited text" else "Highlight", snippet(s))
             }
             if (filter == "All" || filter == "Notes") app.db.notes()
                 .filter { only == 0L || it.doc == only }

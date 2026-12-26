@@ -43,6 +43,12 @@ class History {
         done.add(change)
     }
 
+    /** After Save the marks are part of the page, so there is nothing left to undo. */
+    fun clear() {
+        done.clear()
+        undone.clear()
+    }
+
     private fun record(change: Change) {
         done.add(change)
         undone.clear()

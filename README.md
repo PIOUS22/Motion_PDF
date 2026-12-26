@@ -57,16 +57,20 @@ The key stays on the phone and is left out of backups.
 
 ## PDF editing
 
-- **Save with marks** writes highlights, drawings, text and comments into a new PDF.
+- **Edit text / Remove text**: press and hold a word, drag to the end, then choose it. The old text is
+  covered, not erased from the file, so do not use it to hide private details.
+- **Save** makes the edits part of the PDF kept in the app. This cannot be undone.
+- **Save as copy** adds a second document to the library with the same edits, still editable.
+- **Export to phone** writes a PDF file that other apps can open.
 - **Edit pages** rotates, reorders, deletes, extracts and merges pages, saved as a new document.
-- The original PDF is never changed. Password-protected PDFs cannot be edited.
+- The file you imported from is never changed. Password-protected PDFs cannot be saved with edits.
 
 ## Not included
 
 - Payments (the Upgrade button says Coming soon)
 - Bangla app menus
 - Reading text from scanned pages (OCR)
-- Changing the words already printed in a PDF
+- Rewriting the PDF's own text (Edit text covers it and writes on top)
 
 ## Credits
 
