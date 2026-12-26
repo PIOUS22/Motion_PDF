@@ -1,0 +1,218 @@
+package com.piash.motionpdf
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+/** Draws typed text with Android, which handles Bangla and other scripts. */
+private fun textBitmap(m: Mark): Bitmap? {
+    if (m.text.isBlank()) return null
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 48f; color = m.color }
+    val lines = m.text.lines()
+    val metrics = paint.fontMetrics
+    val line = metrics.descent - metrics.ascent
+    val width = lines.maxOf { paint.measureText(it) }.toInt() + 2
+    val bitmap = Bitmap.createBitmap(width, (line * lines.size).toInt() + 2, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    lines.forEachIndexed { i, text -> canvas.drawText(text, 0f, i * line - metrics.ascent, paint) }
+    return bitmap
+}
+
+private fun exportTo(context: Context, app: AppState, doc: Doc, target: Uri) {
+    val temp = File(context.cacheDir, "export.pdf")
+    try {
+        temp.outputStream().use { out ->
+            exportPdf(File(pdfDir(context), doc.file), app.db.marks(doc.id), out) { pdf, mark ->
+                textBitmap(mark)?.let { LosslessFactory.createFromImage(pdf, it) }
+            }
+        }
+        context.contentResolver.openOutputStream(target, "wt")!!.use { out -> temp.inputStream().use { it.copyTo(out) } }
+    } finally {
+        temp.delete()
+    }
+}
+
+/** A button that saves a copy of the PDF with all marks written into it. */
+@Composable
+fun rememberExport(app: AppState, doc: Doc): () -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        if (uri != null) scope.launch {
+            toast(context, "Saving the PDF…")
+            withContext(Dispatchers.IO) { runCatching { exportTo(context, app, doc, uri) } }
+                .onSuccess { toast(context, "PDF saved") }
+                .onFailure { toast(context, "Could not save: ${it.message}") }
+        }
+    }
+    return { save.launch("${doc.name} (marked).pdf") }
+}
+
+/** Saves the planned pages as a new document and carries over marks and bookmarks. */
+private fun saveAsDocument(context: Context, app: AppState, source: Doc, plan: List<PagePlan>, name: String): Long {
+    val original = File(pdfDir(context), source.file)
+    val target = File(pdfDir(context), "${UUID.randomUUID()}.pdf")
+    try {
+        buildPdf(plan, target)
+    } catch (e: Exception) {
+        target.delete()
+        throw e
+    }
+    val id = app.db.insert(
+        "docs", "name" to name, "file" to target.name, "pages" to plan.size, "size" to target.length(),
+        "subject" to source.subject, "folder" to source.folder, "added" to System.currentTimeMillis()
+    )
+    val marks = app.db.marks(source.id).groupBy { it.page }
+    val bookmarks = app.db.bookmarks().filter { it.doc == source.id }.groupBy { it.page }
+    plan.forEachIndexed { index, item ->
+        if (item.file != original) return@forEachIndexed
+        marks[item.page].orEmpty().forEach { app.db.addMark(turned(it, item.turn).copy(doc = id, page = index)) }
+        bookmarks[item.page].orEmpty().forEach {
+            app.db.insert("bookmarks", "doc" to id, "page" to index, "title" to it.title, "note" to it.note)
+        }
+    }
+    return id
+}
+
+private data class Item(val key: Int, val plan: PagePlan)
+
+@Composable
+fun PagesScreen(app: AppState, id: Long) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val doc = remember { app.db.doc(id) } ?: return
+    val original = remember { File(pdfDir(context), doc.file) }
+    val pages = remember { mutableStateListOf<Item>().apply { repeat(doc.pages) { add(Item(it, PagePlan(original, it))) } } }
+    var nextKey by remember { mutableIntStateOf(doc.pages) }
+    var selected by remember { mutableStateOf(setOf<Int>()) }
+    var changed by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var leaving by remember { mutableStateOf(false) }
+    val readers = remember { HashMap<File, Pdf>() }
+    val added = remember { mutableListOf<File>() }
+    DisposableEffect(Unit) {
+        onDispose {
+            readers.values.forEach { it.close() }
+            added.forEach { it.delete() }
+        }
+    }
+    fun reader(file: File) = readers.getOrPut(file) { Pdf(file) }
+
+    val merge = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) runCatching {
+            val copy = File(context.cacheDir, "merge-${UUID.randomUUID()}.pdf")
+            added += copy
+            context.contentResolver.openInputStream(uri)!!.use { input -> copy.outputStream().use { input.copyTo(it) } }
+            repeat(reader(copy).pages) { pages.add(Item(nextKey++, PagePlan(copy, it))) }
+            changed = true
+        }.onFailure { toast(context, "That PDF could not be added") }
+    }
+
+    fun move(step: Int) {
+        val order = if (step < 0) pages.indices.toList() else pages.indices.reversed().toList()
+        order.forEach { i ->
+            val j = i + step
+            if (pages[i].key in selected && j in pages.indices && pages[j].key !in selected) {
+                pages[i] = pages[j].also { pages[j] = pages[i] }
+                changed = true
+            }
+        }
+    }
+
+    fun save(plan: List<PagePlan>, name: String) {
+        busy = true
+        scope.launch {
+            withContext(Dispatchers.IO) { runCatching { saveAsDocument(context, app, doc, plan, name) } }
+                .onSuccess {
+                    app.changed()
+                    app.back()
+                    app.go(Route.Details(it))
+                    toast(context, "Saved as \"$name\". The original is unchanged")
+                }
+                .onFailure { toast(context, "Could not save: ${it.message}") }
+            busy = false
+        }
+    }
+
+    Screen("Edit pages", onBack = { if (changed) leaving = true else app.back() }, scroll = false, actions = {
+        if (changed && !busy) Primary("Save") { save(pages.map { it.plan }, "${doc.name} (edited)") }
+    }) {
+        Muted(if (selected.isEmpty()) "Tap pages to select them" else "${selected.size} selected")
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Secondary("Rotate") {
+                pages.indices.filter { pages[it].key in selected }.forEach {
+                    pages[it] = pages[it].copy(plan = pages[it].plan.copy(turn = (pages[it].plan.turn + 90) % 360))
+                    changed = true
+                }
+            }
+            Secondary("Move earlier") { move(-1) }
+            Secondary("Move later") { move(1) }
+            Secondary("Delete") {
+                if (selected.size >= pages.size) toast(context, "A PDF needs at least one page")
+                else if (selected.isNotEmpty()) {
+                    pages.removeAll { it.key in selected }
+                    selected = emptySet()
+                    changed = true
+                }
+            }
+            Secondary("Extract") {
+                if (selected.isEmpty()) toast(context, "Select the pages to extract")
+                else if (!busy) save(pages.filter { it.key in selected }.map { it.plan }, "${doc.name} (extract)")
+            }
+            Secondary("Add PDF") { merge.launch(arrayOf("application/pdf")) }
+        }
+        LazyVerticalGrid(
+            GridCells.Adaptive(100.dp), Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(pages, key = { it.key }) { item ->
+                var thumb by remember { mutableStateOf<Bitmap?>(null) }
+                LaunchedEffect(item.plan.file, item.plan.page) {
+                    thumb = withContext(Dispatchers.IO) { runCatching { reader(item.plan.file).render(item.plan.page, 220) }.getOrNull() }
+                }
+                val on = item.key in selected
+                Column(
+                    Modifier.clickable { selected = if (on) selected - item.key else selected + item.key },
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        Modifier.fillMaxWidth().aspectRatio(1f)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .border(if (on) 3.dp else 1.dp, if (on) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            .padding(6.dp)
+                    ) { thumb?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize().rotate(item.plan.turn.toFloat())) } }
+                    Muted("${pages.indexOf(item) + 1}")
+                }
+            }
+        }
+    }
+    if (leaving) Confirm("Discard page changes?", "Your changes have not been saved.", "Discard", { leaving = false }) { app.back() }
+}

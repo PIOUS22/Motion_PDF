@@ -242,6 +242,7 @@ fun DetailsScreen(app: AppState, id: Long) {
     var moving by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    val export = rememberExport(app, d)
     Screen("Document details", onBack = app::back) {
         Box(Modifier.align(Alignment.CenterHorizontally).size(140.dp, 186.dp).clip(RoundedCornerShape(4.dp)).background(cover(d.id)))
         Text(d.name, Modifier.align(Alignment.CenterHorizontally).clickable { editing = true }, fontSize = 20.sp, fontWeight = FontWeight.Bold)
@@ -259,6 +260,10 @@ fun DetailsScreen(app: AppState, id: Long) {
             }
             Secondary("Move", Modifier.weight(1f)) { moving = true }
             Secondary("Delete", Modifier.weight(1f)) { deleting = true }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Secondary("Edit pages", Modifier.weight(1f)) { app.go(Route.Pages(d.id)) }
+            Secondary("Save with marks", Modifier.weight(1f)) { export() }
         }
     }
     if (editing) Ask("Edit document", listOf("Name", "Subject"), listOf(d.name, d.subject), { editing = false }) {

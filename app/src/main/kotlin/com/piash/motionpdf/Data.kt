@@ -22,13 +22,13 @@ data class Mark(
 )
 
 data class Bookmark(val id: Long, val doc: Long, val page: Int, val title: String, val note: String)
-data class Note(val id: Long, val doc: Long, val page: Int, val title: String, val body: String, val updated: Long)
+data class Note(val id: Long, val doc: Long, val page: Int, val title: String, val body: String, val updated: Long, val drawing: String)
 data class Card(
     val id: Long, val deck: String, val front: String, val back: String,
-    val doc: Long, val page: Int, val level: Int, val due: Long
+    val doc: Long, val page: Int, val level: Int, val due: Long, val interval: Int
 )
 
-class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, 1) {
+class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, 2) {
     companion object { const val NAME = "motionpdf.db" }
 
     override fun onConfigure(db: SQLiteDatabase) = db.setForeignKeyConstraintsEnabled(true)
@@ -47,10 +47,16 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, 1) {
             "CREATE TABLE reads(day INTEGER, doc INTEGER, page INTEGER, PRIMARY KEY(day, doc, page))",
             "CREATE TABLE pagetext(doc $ref, page INTEGER, text TEXT, PRIMARY KEY(doc, page))"
         ).forEach(db::execSQL)
+        onUpgrade(db, 1, 2)
     }
 
     // Add ALTER TABLE steps here when the schema changes, so updates keep the user's data.
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE notes ADD COLUMN drawing TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE cards ADD COLUMN interval INTEGER NOT NULL DEFAULT 0")
+        }
+    }
 
     private fun <T> list(sql: String, vararg args: Any, map: (Cursor) -> T): List<T> =
         readableDatabase.rawQuery(sql, args.map { it.toString() }.toTypedArray()).use { c ->
@@ -119,12 +125,12 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, 1) {
     }
 
     fun notes(): List<Note> = list("SELECT * FROM notes ORDER BY updated DESC") {
-        Note(it.getLong(0), it.getLong(1), it.getInt(2), it.getString(3), it.getString(4), it.getLong(5))
+        Note(it.getLong(0), it.getLong(1), it.getInt(2), it.getString(3), it.getString(4), it.getLong(5), it.getString(6))
     }
 
     fun cards(): List<Card> = list("SELECT * FROM cards ORDER BY due") {
         Card(it.getLong(0), it.getString(1), it.getString(2), it.getString(3), it.getLong(4), it.getInt(5),
-            it.getInt(6), it.getLong(7))
+            it.getInt(6), it.getLong(7), it.getInt(8))
     }
 
     fun folders(): List<String> = list("SELECT name FROM folders ORDER BY name") { it.getString(0) }

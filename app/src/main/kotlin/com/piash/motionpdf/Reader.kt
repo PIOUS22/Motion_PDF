@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -97,6 +98,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
     }
 
     val scope = rememberCoroutineScope()
+    val export = rememberExport(app, doc)
     val clipboard = LocalClipboardManager.current
     val words = remember(attempt) { PageWords(file) }
     DisposableEffect(words) { onDispose { words.close() } }
@@ -107,6 +109,8 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
     var page by remember { mutableIntStateOf(first) }
     val list = rememberLazyListState(first)
     var zoom by remember { mutableFloatStateOf(1f) }
+    val sideways = rememberScrollState()
+    val upDown = rememberScrollState() // used in single page mode
     var controls by remember { mutableStateOf(true) }
     var sheet by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
@@ -173,6 +177,8 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                         DropdownMenu(menu, { menu = false }) {
                             DropdownMenuItem({ Text("Focus mode") }, { menu = false; controls = false; style.tool = Tool.Select })
                             DropdownMenuItem({ Text("Study assistant") }, { menu = false; app.go(Route.Assistant(id, page)) })
+                            DropdownMenuItem({ Text("Edit pages") }, { menu = false; app.go(Route.Pages(id)) })
+                            DropdownMenuItem({ Text("Save PDF with marks") }, { menu = false; export() })
                             DropdownMenuItem({ Text("Document details") }, { menu = false; app.go(Route.Details(id)) })
                         }
                     }
@@ -220,13 +226,16 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
             Row(Modifier.weight(1f)) {
                 BoxWithConstraints(
                     Modifier.weight(1f).fillMaxHeight().pointerInput(Unit) {
-                        // two fingers zoom, one finger still scrolls
+                        // two fingers zoom and move the page with any tool; one finger scrolls or draws
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
                             do {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 if (event.changes.count { it.pressed } > 1) {
                                     zoom = (zoom * event.calculateZoom()).coerceIn(1f, 4f)
+                                    val pan = event.calculatePan()
+                                    sideways.dispatchRawDelta(-pan.x)
+                                    if (continuous) list.dispatchRawDelta(-pan.y) else upDown.dispatchRawDelta(-pan.y)
                                     event.changes.forEach { it.consume() }
                                 }
                             } while (event.changes.any { it.pressed })
@@ -242,15 +251,14 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                             selection?.takeIf { it.page == i }, { selection = it }, { draft = it }
                         )
                     }
-                    Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState(), enabled = free)) {
+                    Box(Modifier.fillMaxSize().horizontalScroll(sideways, enabled = free)) {
                         if (continuous) LazyColumn(
                             Modifier.width(width).fillMaxHeight(), state = list, userScrollEnabled = free,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) { items(pdf.pages) { view(it) } }
                         else {
-                            val scroll = rememberScrollState()
-                            LaunchedEffect(page) { scroll.scrollTo(0) }
-                            Column(Modifier.width(width).fillMaxHeight().verticalScroll(scroll, enabled = free)) {
+                            LaunchedEffect(page) { upDown.scrollTo(0) }
+                            Column(Modifier.width(width).fillMaxHeight().verticalScroll(upDown, enabled = free)) {
                                 key(page) { view(page) }
                             }
                         }
@@ -317,7 +325,11 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                 d.selection?.let { Muted("“${it.text.take(200)}”") }
                 OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), placeholder = { Text("Write a quick note") }, minLines = 5)
                 Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                    Secondary("Handwrite") { draft = null; selection = null; style.tool = Tool.Pen }
+                    Secondary("Handwrite") {
+                        app.go(Route.NoteEdit(0, id, d.page, draw = true, text = text))
+                        draft = null
+                        selection = null
+                    }
                     Primary("Save and return", enabled = text.isNotBlank()) {
                         if (d.selection != null) markSelection(d.selection, "highlight", highlightColors[2], text)
                         else history.add(app.db, Mark(0, id, d.page, "sticky", highlightColors[0], 0f, listOf(d.x to d.y), text, ""))

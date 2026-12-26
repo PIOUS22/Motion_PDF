@@ -44,7 +44,8 @@ sealed interface Route {
     data class Search(val doc: Long = 0) : Route
     data class Details(val doc: Long) : Route
     data class Reader(val doc: Long, val page: Int = -1) : Route
-    data class NoteEdit(val note: Long, val doc: Long = 0, val page: Int = 0) : Route
+    data class NoteEdit(val note: Long, val doc: Long = 0, val page: Int = 0, val draw: Boolean = false, val text: String = "") : Route
+    data class Pages(val doc: Long) : Route
     data class Revise(val deck: String = "") : Route
     data class Assistant(val doc: Long, val page: Int, val prompt: String = "") : Route
 }
@@ -173,13 +174,14 @@ private fun Main(app: AppState) {
                     is Route.Revise -> ReviseScreen(app, route.deck)
                     is Route.Assistant -> AssistantScreen(app, route.doc, route.page, route.prompt)
                     Route.Profile -> ProfileScreen(app)
+                    is Route.Pages -> PagesScreen(app, route.doc)
                     Route.Settings -> SettingsScreen(app)
                 }
             }
         }
         // the same screens as in the design have the bottom bar; the reader adds its own when controls show
         val bare = route is Route.Revise || route is Route.Search || route is Route.Assistant ||
-            route is Route.Details || route == Route.Settings || route == Route.Timer || route is Route.Reader
+            route is Route.Details || route == Route.Settings || route == Route.Timer || route is Route.Reader || route is Route.Pages
         if (!bare) BottomBar(app)
     }
 }

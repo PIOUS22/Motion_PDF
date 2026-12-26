@@ -33,10 +33,17 @@ The app checks the latest release, notifies you, and installs the update over th
 Needs your own Anthropic API key (Settings > AI settings). API use is billed to you.
 The key stays on the phone and is left out of backups.
 
+## PDF editing
+
+- **Save with marks** writes highlights, drawings, text and comments into a new PDF.
+- **Edit pages** rotates, reorders, deletes, extracts and merges pages, saved as a new document.
+- The original PDF is never changed. Password-protected PDFs cannot be edited.
+
 ## Not included
 
-- Handwriting inside a note (the Handwrite button switches to the pen on the page)
-- Writing annotations into the PDF file itself; the original file is never changed
+- Sync between devices (needs a server; use Backup and restore)
+- Reading text from scanned pages (OCR)
+- Changing the words already printed in a PDF
 
 ## Credits
 

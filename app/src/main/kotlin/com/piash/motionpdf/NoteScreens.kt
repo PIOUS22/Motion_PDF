@@ -44,7 +44,7 @@ fun NotesScreen(app: AppState) {
             Box8(onClick = { app.go(Route.NoteEdit(n.id)) }) {
                 Heading(n.title.ifEmpty { "Untitled" })
                 Muted(docs.firstOrNull { it.id == n.doc }?.let { "${it.name}, page ${n.page + 1}" } ?: date(n.updated))
-                Text(n.body, maxLines = 2)
+                Text(if (n.body.isBlank() && n.drawing.isNotEmpty()) "Handwritten note" else n.body, maxLines = 2)
             }
         }
     }
@@ -110,26 +110,28 @@ fun NoteEditor(app: AppState, route: Route.NoteEdit) {
     val note = remember { app.db.notes().firstOrNull { it.id == route.note } }
     var id by remember { mutableLongStateOf(route.note) }
     var title by remember { mutableStateOf(note?.title ?: "") }
-    var body by remember { mutableStateOf(TextFieldValue(note?.body ?: "")) }
+    var body by remember { mutableStateOf(TextFieldValue(note?.body ?: route.text)) }
+    var drawing by remember { mutableStateOf(note?.drawing ?: "") }
+    var pad by remember { mutableStateOf(route.draw) }
     var editing by remember { mutableStateOf(note == null) }
     var deleting by remember { mutableStateOf(false) }
     var deleted by remember { mutableStateOf(false) }
     var listing by remember { mutableStateOf(false) }
-    var saved by remember { mutableStateOf((note?.title ?: "") to (note?.body ?: "")) }
+    var saved by remember { mutableStateOf(Triple(note?.title ?: "", note?.body ?: "", note?.drawing ?: "")) }
     val doc = note?.doc ?: route.doc
     val page = note?.page ?: route.page
 
     fun save() {
-        val now = title to body.text
-        if (deleted || now == saved || (title.isBlank() && body.text.isBlank())) return
+        val now = Triple(title, body.text, drawing)
+        if (deleted || now == saved || (id == 0L && title.isBlank() && body.text.isBlank() && drawing.isEmpty())) return
         val time = System.currentTimeMillis()
-        if (id == 0L) id = app.db.insert("notes", "doc" to doc, "page" to page, "title" to title, "body" to body.text, "updated" to time)
-        else app.db.update("notes", id, "title" to title, "body" to body.text, "updated" to time)
+        if (id == 0L) id = app.db.insert("notes", "doc" to doc, "page" to page, "title" to title, "body" to body.text, "drawing" to drawing, "updated" to time)
+        else app.db.update("notes", id, "title" to title, "body" to body.text, "drawing" to drawing, "updated" to time)
         saved = now
         app.changed()
     }
     // autosave, so nothing is lost if the app is closed
-    LaunchedEffect(title, body.text) {
+    LaunchedEffect(title, body.text, drawing) {
         delay(1500)
         save()
     }
@@ -181,13 +183,15 @@ fun NoteEditor(app: AppState, route: Route.NoteEdit) {
                 lines[index] = box + lines[index].drop(1)
                 body = TextFieldValue(lines.joinToString("\n"))
             }
+            if (pad || drawing.isNotEmpty()) HandwritingPad(drawing, editing) { drawing = it }
         }
-        Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf<Pair<String, () -> Unit>>(
                 "H" to { put("\n## ") }, "B" to { put("**bold**") }, "I" to { put("*italic*") }, "List" to { listing = true },
-                "Table" to { put("\n| Column | Column |\n| --- | --- |\n|  |  |\n") }, "Code" to { put("\n```\n\n```\n") }
+                "Table" to { put("\n| Column | Column |\n| --- | --- |\n|  |  |\n") }, "Code" to { put("\n```\n\n```\n") },
+                "Draw" to { pad = true; editing = true }
             ).forEach { (label, action) ->
-                Box8Button(label, Modifier.weight(1f), action)
+                Box8Button(label, Modifier.width(52.dp), action)
             }
         }
     }
@@ -202,7 +206,7 @@ fun NoteEditor(app: AppState, route: Route.NoteEdit) {
     }
 }
 
-/** A narrow toolbar button; six fit across a phone. */
+/** A narrow toolbar button; the row scrolls on narrow phones. */
 @Composable
 private fun Box8Button(label: String, modifier: Modifier, onClick: () -> Unit) {
     Surface(

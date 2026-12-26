@@ -234,10 +234,11 @@ fun ReviseScreen(app: AppState, deck: String) {
         }
         Primary(if (answer) "Hide answer" else "Show answer", Modifier.fillMaxWidth()) { answer = !answer }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            // next review: difficult tomorrow, learning in 3 days, mastered in 7
+            // spaced repetition: each time a card is mastered again, the gap doubles
             listOf(Triple("Difficult", 1, 1), Triple("Learning", 2, 3), Triple("Mastered", 3, 7)).forEach { (label, level, days) ->
                 Secondary(label, Modifier.weight(1f)) {
-                    app.db.update("cards", card.id, "level" to level, "due" to app.db.today() + days)
+                    val gap = if (level == 3) maxOf(days, card.interval * 2).coerceAtMost(180) else days
+                    app.db.update("cards", card.id, "level" to level, "due" to app.db.today() + gap, "interval" to gap)
                     app.changed()
                     answer = false
                     index++
