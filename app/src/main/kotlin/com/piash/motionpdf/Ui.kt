@@ -121,6 +121,10 @@ object Icons {
     val single = icon("M6 4 H18 V20 H6 Z")
     val sliders = icon("M4 8 H20 M4 16 H20 M15 5 V11 M9 13 V19")
     val undo = icon("M9 6 L4 11 L9 16 M4 11 H14 C22 11 22 20 14 20")
+    val keyboard = icon("M3 6 H21 V18 H3 Z M6 10 H6.1 M10 10 H10.1 M14 10 H14.1 M18 10 H18.1 M8 14 H16")
+    val addText = icon("M4 6 H14 M9 6 V19 M14 16 H21 M17.500 12.500 V19.500")
+    val stamp = icon("M9 4 H15 V8 L13.500 14 H10.500 L9 8 Z M5 14 H19 V17 H5 Z M5 21 H19")
+    val measure = icon("M3 8 H21 V16 H3 Z M7 8 V12 M11 8 V11 M15 8 V12 M19 8 V11")
     val redo = icon("M15 6 L20 11 L15 16 M20 11 H10 C2 11 2 20 10 20")
 }
 

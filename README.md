@@ -91,3 +91,10 @@ Results are saved as new documents. Blank and duplicate pages are under **Edit p
 ## Credits
 
 Inter font by The Inter Project Authors, SIL Open Font License 1.1.
+
+## Editing bar, stamp and measure
+
+- **Edit text** opens a bottom bar: keyboard, add text, font, size, bold, italic, underline, strikethrough and colour. Tap a line or drag a box, change it, then **Apply**.
+- **Stamp** places APPROVED, DRAFT and similar marks. **Measure** shows the length between two points on the page.
+- Full screen keeps all tools (**Hide tools** gives a clean page). Sideways, the bars are joined so the page stays large.
+- Added text and stamps can be dragged while **Edit text** is selected.

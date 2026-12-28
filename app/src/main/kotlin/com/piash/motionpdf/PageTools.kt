@@ -34,7 +34,11 @@ import java.util.UUID
 /** Draws typed text with Android, which handles Bangla and other scripts. */
 private fun textBitmap(m: Mark): Bitmap? {
     if (m.text.isBlank()) return null
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 48f; color = m.color }
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 48f
+        color = m.color
+        if (m.width < 0f) typeface = android.graphics.Typeface.DEFAULT_BOLD
+    }
     val lines = m.text.lines()
     val metrics = paint.fontMetrics
     val line = metrics.descent - metrics.ascent
@@ -88,9 +92,12 @@ fun fileChanged(context: Context, app: AppState, id: Long) {
 }
 
 /** Text drawn by Android, which shapes Bangla correctly. */
-private fun drawnText(pdf: com.tom_roush.pdfbox.pdmodel.PDDocument, text: String, color: Int, bold: Boolean, serif: Boolean): Drawn {
+private fun drawnText(
+    pdf: com.tom_roush.pdfbox.pdmodel.PDDocument, text: String, color: Int, bold: Boolean, italic: Boolean, serif: Boolean
+): Drawn {
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = 100f
+        if (italic) textSkewX = -0.2f
         this.color = color or (0xFF shl 24)
         typeface = android.graphics.Typeface.create(
             if (serif) android.graphics.Typeface.SERIF else android.graphics.Typeface.SANS_SERIF,
@@ -107,15 +114,14 @@ private fun drawnText(pdf: com.tom_roush.pdfbox.pdmodel.PDDocument, text: String
 
 /**
  * Changes the words in the PDF itself. edit holds the page, the boxes, the new text, the colour
- * (0 keeps the old one) and the size, negative for bold. Returns NothingFound if the page has no
+ * and style says how the new words should look. Returns NothingFound if the page has no
  * letters there.
  */
-fun editPdfText(context: Context, app: AppState, doc: Doc, history: History, edit: Mark): Rewrite {
+fun editPdfText(context: Context, app: AppState, doc: Doc, history: History, edit: Mark, style: EditStyle): Rewrite {
     val file = File(pdfDir(context), doc.file)
     val folder = File(context.cacheDir, "undo").apply { mkdirs() }
     val before = File(folder, "${UUID.randomUUID()}.pdf")
     val after = File(folder, "${UUID.randomUUID()}.pdf")
-    val style = EditStyle(edit.color, if (edit.width == 0f) 1f else kotlin.math.abs(edit.width), edit.width < 0f)
     val result = rewriteText(file, after, edit.page, edit.points, edit.text, style, ::drawnText)
     if (result == Rewrite.NothingFound) return result
     Pdf(after).close() // make sure it opens before the old one is replaced

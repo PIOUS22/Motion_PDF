@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
 import kotlin.math.abs
 
 /** old was taken away, new was put in; either may be missing. */
@@ -123,8 +124,32 @@ fun DrawScope.drawMark(m: Mark, measurer: TextMeasurer) {
             drawCircle(Color(0xFF0F172A), size.width / 40f, a, style = Stroke(line))
         }
         "text" -> if (a.x < size.width - 20 && a.y < size.height - 20) drawText(
-            measurer, m.text, a, TextStyle(color = color, fontSize = (size.width * 0.035f).toSp()),
+            measurer, m.text, a,
+            TextStyle(
+                color = color, fontSize = (size.width * 0.035f * (if (m.width == 0f) 1f else abs(m.width))).toSp(),
+                fontWeight = if (m.width < 0f) FontWeight.Bold else FontWeight.Normal
+            ),
             size = Size(size.width - a.x, size.height - a.y)
         )
+        "stamp" -> if (p.size > 1) {
+            val box = Size(b.x - a.x, b.y - a.y)
+            drawRect(color, a, box, style = Stroke(size.width / 220f))
+            fun layout(px: Float) = measurer.measure(m.text, TextStyle(color = color, fontSize = px.toSp(), fontWeight = FontWeight.Bold))
+            val tall = box.height * 0.6f
+            var label = layout(tall)
+            if (label.size.width > box.width * 0.88f) label = layout(tall * box.width * 0.88f / label.size.width)
+            drawText(label, topLeft = Offset(a.x + (box.width - label.size.width) / 2, a.y + (box.height - label.size.height) / 2))
+        }
+        "measure" -> if (p.size > 1) {
+            drawLine(color, a, b, line)
+            val length = (b - a).getDistance().coerceAtLeast(1f)
+            val tick = Offset(-(b.y - a.y), b.x - a.x) * (size.width / 100f / length)
+            drawLine(color, a - tick, a + tick, line)
+            drawLine(color, b - tick, b + tick, line)
+            val label = measurer.measure(
+                m.text, TextStyle(color = color, fontSize = (size.width * 0.025f).toSp(), fontWeight = FontWeight.Bold)
+            )
+            drawText(label, topLeft = (a + b) / 2f - Offset(0f, label.size.height.toFloat()))
+        }
     }
 }

@@ -141,11 +141,47 @@ private fun PDPageContentStream.draw(
                 drawImage(image, Matrix(rx - ox, ry - oy, ux - ox, uy - oy, ox, oy))
             }
         }
+        "stamp" -> lines.firstOrNull()?.let { (a, c) ->
+            setLineWidth(place.width / 220f)
+            path(corners(a, c)); closePath(); stroke()
+            textImage(doc, m)?.let { image ->
+                val ix = (c.first - a.first) * 0.06f
+                val iy = (c.second - a.second) * 0.12f
+                val (ox, oy) = place.at(a.first + ix, c.second - iy)
+                val (rx, ry) = place.at(c.first - ix, c.second - iy)
+                val (ux, uy) = place.at(a.first + ix, a.second + iy)
+                drawImage(image, Matrix(rx - ox, ry - oy, ux - ox, uy - oy, ox, oy))
+            }
+        }
+        "measure" -> if (m.points.size > 1) {
+            setLineWidth(place.width / 350f)
+            val (a, c) = m.points[0] to m.points[1]
+            line(a.first, a.second, c.first, c.second)
+            val (x1, y1) = place.at(a.first, a.second)
+            val (x2, y2) = place.at(c.first, c.second)
+            val length = kotlin.math.hypot(x2 - x1, y2 - y1).coerceAtLeast(0.01f)
+            val tx = -(y2 - y1) / length * place.width / 100f
+            val ty = (x2 - x1) / length * place.width / 100f
+            listOf(x1 to y1, x2 to y2).forEach { (x, y) ->
+                path(listOf(x - tx to y - ty, x + tx to y + ty)); stroke()
+            }
+            textImage(doc, m)?.let { image ->
+                val w = image.width * 0.025f / 48f
+                val h = image.height * 0.025f / 48f * place.width / place.height
+                val x = (a.first + c.first) / 2
+                val y = (a.second + c.second) / 2
+                val (ox, oy) = place.at(x, y)
+                val (rx, ry) = place.at(x + w, y)
+                val (ux, uy) = place.at(x, y - h)
+                drawImage(image, Matrix(rx - ox, ry - oy, ux - ox, uy - oy, ox, oy))
+            }
+        }
         "text" -> {
             val image = textImage(doc, m)
             if (image != null) {
                 val (x, y) = m.points[0]
-                val scale = 0.035f / 48f // the picture is drawn with 48 px text
+                // the picture is drawn with 48 px text; width holds the chosen size, below zero for bold
+                val scale = 0.035f / 48f * (if (m.width == 0f) 1f else kotlin.math.abs(m.width))
                 val w = image.width * scale
                 val h = image.height * scale * place.width / place.height
                 val (ox, oy) = place.at(x, y + h)
@@ -202,7 +238,7 @@ fun buildPdf(plan: List<PagePlan>, target: File) {
 fun turned(m: Mark, turn: Int): Mark {
     var points = m.points
     repeat((turn / 90) % 4) { points = points.map { (x, y) -> 1 - y to x } }
-    if (m.type == "highlight" || m.type == "underline" || m.type == "strike" || m.type == "shape" || m.type == "replace") {
+    if (m.type == "highlight" || m.type == "underline" || m.type == "strike" || m.type == "shape" || m.type == "replace" || m.type == "stamp") {
         points = points.chunked(2).flatMap { pair ->
             val a = pair.first()
             val b = pair.last()

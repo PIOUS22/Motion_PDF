@@ -30,8 +30,20 @@ import kotlin.math.hypot
 
 // Real text editing: the old letters are taken out of the page and new ones are written on the same line.
 
-/** color 0 keeps the old colour; scale 1 keeps the old size. */
-data class EditStyle(val color: Int = 0, val scale: Float = 1f, val bold: Boolean = false)
+/**
+ * color 0 keeps the old colour; scale 1 keeps the old size; null keeps the old weight or slant.
+ * family: 0 the PDF's own font, 1 Helvetica, 2 Times, 3 Courier.
+ */
+data class EditStyle(
+    val color: Int = 0, val scale: Float = 1f, val bold: Boolean? = null, val italic: Boolean? = null,
+    val underline: Boolean = false, val strike: Boolean = false, val family: Int = 0
+)
+
+/** How the text in a box looks now: size in points, font name and colour. */
+data class TextLook(val size: Float, val font: String, val color: Int)
+
+fun heavyName(name: String) = name.lowercase().let { "bold" in it || "black" in it }
+fun slantName(name: String) = name.lowercase().let { "italic" in it || "oblique" in it }
 
 /** Text drawn by the phone, for scripts the PDF fonts cannot write. Sizes are for a font size of 1. */
 data class Drawn(val image: PDImageXObject, val width: Float, val ascent: Float, val descent: Float)
@@ -147,24 +159,37 @@ private fun without(strings: List<COSBase>, show: Show, remove: Set<Int>): COSAr
 
 private fun complex(text: String) = text.any { it.code in 0x0590..0x109F || it.code in 0xFB50..0xFEFF }
 
-private fun similar(name: String, bold: Boolean): PDType1Font {
+private fun similar(name: String, heavy: Boolean, slant: Boolean, family: Int): PDType1Font {
     val n = name.lowercase()
-    val heavy = bold || "bold" in n || "black" in n
-    val slant = "italic" in n || "oblique" in n
-    return when {
-        "courier" in n || "mono" in n -> if (heavy) PDType1Font.COURIER_BOLD else PDType1Font.COURIER
-        ("times" in n || "roman" in n || "georgia" in n || "serif" in n || "cambria" in n) && "sans" !in n -> when {
-            heavy && slant -> PDType1Font.TIMES_BOLD_ITALIC
-            heavy -> PDType1Font.TIMES_BOLD
-            slant -> PDType1Font.TIMES_ITALIC
-            else -> PDType1Font.TIMES_ROMAN
-        }
-        heavy && slant -> PDType1Font.HELVETICA_BOLD_OBLIQUE
-        heavy -> PDType1Font.HELVETICA_BOLD
-        slant -> PDType1Font.HELVETICA_OBLIQUE
-        else -> PDType1Font.HELVETICA
+    val kind = if (family != 0) family
+    else if ("courier" in n || "mono" in n) 3
+    else if (("times" in n || "roman" in n || "georgia" in n || "serif" in n || "cambria" in n) && "sans" !in n) 2
+    else 1
+    val fonts = when (kind) {
+        2 -> listOf(PDType1Font.TIMES_ROMAN, PDType1Font.TIMES_BOLD, PDType1Font.TIMES_ITALIC, PDType1Font.TIMES_BOLD_ITALIC)
+        3 -> listOf(PDType1Font.COURIER, PDType1Font.COURIER_BOLD, PDType1Font.COURIER_OBLIQUE, PDType1Font.COURIER_BOLD_OBLIQUE)
+        else -> listOf(PDType1Font.HELVETICA, PDType1Font.HELVETICA_BOLD, PDType1Font.HELVETICA_OBLIQUE, PDType1Font.HELVETICA_BOLD_OBLIQUE)
     }
+    return fonts[(if (heavy) 1 else 0) + (if (slant) 2 else 0)]
 }
+
+/** Is the middle of this letter inside one of the boxes? */
+private fun within(g: Glyph, lines: List<List<Pair<Float, Float>>>) = lines.any { (a, b) ->
+    g.y >= a.second && g.y <= b.second && (g.x + g.end) / 2 >= a.first - 0.003f && (g.x + g.end) / 2 <= b.first + 0.003f
+}
+
+/** Null when the box holds no real letters. */
+fun styleAt(source: File, pageIndex: Int, boxes: List<Pair<Float, Float>>): TextLook? =
+    PDDocument.load(source, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+        if (doc.isEncrypted) return@use null
+        val reader = Reader(Place(doc.getPage(pageIndex)))
+        reader.startPage = pageIndex + 1
+        reader.endPage = pageIndex + 1
+        reader.getText(doc)
+        val lines = boxes.chunked(2).filter { it.size == 2 }
+        reader.glyphs.firstOrNull { within(it, lines) && it.unicode.isNotBlank() }
+            ?.let { TextLook(it.size, (it.font.name ?: "").substringAfter('+'), it.color) }
+    }
 
 /** Letters to show and how wide they are at font size 1. Null bytes means a space left as a gap. */
 private class Line(val font: PDFont, val parts: List<Pair<ByteArray?, Float>>) {
@@ -178,7 +203,7 @@ private class Line(val font: PDFont, val parts: List<Pair<ByteArray?, Float>>) {
  */
 fun rewriteText(
     source: File, target: File, pageIndex: Int, boxes: List<Pair<Float, Float>>, text: String, style: EditStyle,
-    picture: (PDDocument, String, Int, Boolean, Boolean) -> Drawn
+    picture: (PDDocument, String, Int, Boolean, Boolean, Boolean) -> Drawn
 ): Rewrite = PDDocument.load(source, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
     check(!doc.isEncrypted) { "This PDF is protected. Remove its password first" }
     val page = doc.getPage(pageIndex)
@@ -189,9 +214,7 @@ fun rewriteText(
     reader.getText(doc)
 
     val lines = boxes.chunked(2).filter { it.size == 2 }
-    val found = reader.glyphs.filter { g ->
-        lines.any { (a, b) -> g.y >= a.second && g.y <= b.second && (g.x + g.end) / 2 >= a.first - 0.003f && (g.x + g.end) / 2 <= b.first + 0.003f }
-    }
+    val found = reader.glyphs.filter { within(it, lines) }
     // letters sharing a baseline are one line, however the boxes were drawn
     val inside = ArrayList<MutableList<Glyph>>()
     found.sortedBy { it.y }.forEach {
@@ -266,10 +289,14 @@ fun rewriteText(
                 if (bytes != null) letters[g.unicode] = bytes to show.font.getDisplacement(g.code).x
             }
         }
-        val substitute = similar(oldFont.name ?: "", style.bold)
+        val oldName = oldFont.name ?: ""
+        val heavy = style.bold ?: heavyName(oldName)
+        val slant = style.italic ?: slantName(oldName)
+        val sameLook = style.family == 0 && heavy == heavyName(oldName) && slant == slantName(oldName)
+        val substitute = similar(oldName, heavy, slant, style.family)
         fun line(value: String): Line? {
             if (complex(value)) return null
-            if (!style.bold && value.all { it == ' ' || it.toString() in letters }) {
+            if (sameLook && value.all { it == ' ' || it.toString() in letters }) {
                 val space = letters[" "]?.second ?: 0.28f
                 return Line(oldFont, value.map { c -> if (c == ' ') (letters[" "]?.first to space) else letters.getValue(c.toString()).let { it.first to it.second } })
             }
@@ -279,8 +306,9 @@ fun rewriteText(
         }
         val drawnCache = HashMap<String, Drawn>()
         fun drawn(value: String) = drawnCache.getOrPut(value) {
-            val name = (oldFont.name ?: "").lowercase()
-            picture(doc, value, color, style.bold || "bold" in name, "times" in name || ("serif" in name && "sans" !in name))
+            val name = oldName.lowercase()
+            val serif = if (style.family == 0) "times" in name || ("serif" in name && "sans" !in name) else style.family == 2
+            picture(doc, value, color, heavy, slant, serif)
         }
         fun width(value: String) = (line(value)?.width ?: drawn(value).width) * size
 
@@ -299,6 +327,20 @@ fun rewriteText(
         val length = hypot(along.first - o.first, along.second - o.second)
         val ax = (along.first - o.first) / length
         val ay = (along.second - o.second) / length
+        val length1 = width(value) * squeeze
+        fun rule(offset: Float) {
+            fun part(shift: Int) = number((color shr shift and 255) / 255f)
+            out.add(op("q"))
+            out.add(part(16)); out.add(part(8)); out.add(part(0)); out.add(op("RG"))
+            out.add(number(size * 0.06f)); out.add(op("w"))
+            val sx = o.first - ay * offset * size
+            val sy = o.second + ax * offset * size
+            out.add(number(sx)); out.add(number(sy)); out.add(op("m"))
+            out.add(number(sx + ax * length1)); out.add(number(sy + ay * length1)); out.add(op("l"))
+            out.add(op("S")); out.add(op("Q"))
+        }
+        if (style.underline) rule(-0.12f)
+        if (style.strike) rule(0.3f)
         val fitted = line(value)
         if (fitted != null) {
             val name = page.resources.add(fitted.font)

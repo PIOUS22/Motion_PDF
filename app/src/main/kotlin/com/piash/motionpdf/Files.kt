@@ -34,6 +34,13 @@ class Pdf(file: File) {
         return renderer.openPage(index).use { it.height.toFloat() / it.width }
     }
 
+    /** Page width in points. */
+    @Synchronized
+    fun width(index: Int): Float {
+        if (closed) return 595f
+        return renderer.openPage(index).use { it.width.toFloat() }
+    }
+
     @Synchronized
     fun render(index: Int, width: Int): Bitmap? {
         if (closed) return null
