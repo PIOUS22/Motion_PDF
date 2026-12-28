@@ -71,6 +71,61 @@ private fun exportTo(context: Context, app: AppState, doc: Doc, target: Uri) {
 
 private fun newUid() = UUID.randomUUID().toString().replace("-", "")
 
+/** Tells search and cloud sync that the PDF behind a document is different now. */
+fun fileChanged(context: Context, app: AppState, id: Long) {
+    val db = app.db
+    val doc = db.doc(id) ?: return
+    val now = System.currentTimeMillis()
+    val old = db.uid("docs", id)
+    if (old.isNotEmpty()) {
+        db.setTombstone("doc", old, now)
+        db.setDocUid(id, newUid())
+    }
+    db.update("docs", id, "size" to File(pdfDir(context), doc.file).length(), "updated" to now)
+    db.marks(id).forEach { db.update("marks", it.id, "updated" to now) }
+    db.bookmarks().filter { it.doc == id }.forEach { db.update("bookmarks", it.id, "updated" to now) }
+    db.clearText(id)
+}
+
+/** Text drawn by Android, which shapes Bangla correctly. */
+private fun drawnText(pdf: com.tom_roush.pdfbox.pdmodel.PDDocument, text: String, color: Int, bold: Boolean, serif: Boolean): Drawn {
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 100f
+        this.color = color or (0xFF shl 24)
+        typeface = android.graphics.Typeface.create(
+            if (serif) android.graphics.Typeface.SERIF else android.graphics.Typeface.SANS_SERIF,
+            if (bold) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL
+        )
+    }
+    val metrics = paint.fontMetrics
+    val bitmap = Bitmap.createBitmap(
+        paint.measureText(text).toInt().coerceAtLeast(1), (metrics.descent - metrics.ascent).toInt() + 1, Bitmap.Config.ARGB_8888
+    )
+    Canvas(bitmap).drawText(text, 0f, -metrics.ascent, paint)
+    return Drawn(LosslessFactory.createFromImage(pdf, bitmap), bitmap.width / 100f, -metrics.ascent / 100f, metrics.descent / 100f)
+}
+
+/**
+ * Changes the words in the PDF itself. edit holds the page, the boxes, the new text, the colour
+ * (0 keeps the old one) and the size, negative for bold. Returns NothingFound if the page has no
+ * letters there.
+ */
+fun editPdfText(context: Context, app: AppState, doc: Doc, history: History, edit: Mark): Rewrite {
+    val file = File(pdfDir(context), doc.file)
+    val folder = File(context.cacheDir, "undo").apply { mkdirs() }
+    val before = File(folder, "${UUID.randomUUID()}.pdf")
+    val after = File(folder, "${UUID.randomUUID()}.pdf")
+    val style = EditStyle(edit.color, if (edit.width == 0f) 1f else kotlin.math.abs(edit.width), edit.width < 0f)
+    val result = rewriteText(file, after, edit.page, edit.points, edit.text, style, ::drawnText)
+    if (result == Rewrite.NothingFound) return result
+    Pdf(after).close() // make sure it opens before the old one is replaced
+    file.copyTo(before)
+    after.copyTo(file, overwrite = true)
+    history.changedFile(file, before, after)
+    fileChanged(context, app, doc.id)
+    return result
+}
+
 /**
  * Save: makes the edits part of this PDF. The new file is written and checked first,
  * so a failure leaves the old one as it was.
@@ -99,6 +154,7 @@ fun saveIntoDocument(context: Context, app: AppState, doc: Doc) {
         db.setDocUid(doc.id, newUid())
     }
     db.update("docs", doc.id, "size" to file.length(), "updated" to now)
+    db.clearText(doc.id)
     db.bookmarks().filter { it.doc == doc.id }.forEach { db.update("bookmarks", it.id, "updated" to now) }
 }
 

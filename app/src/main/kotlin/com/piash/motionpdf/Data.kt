@@ -130,6 +130,9 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, 3) {
         writableDatabase.execSQL("DELETE FROM tombstones WHERE kind=? AND uid=?", arrayOf(kind, it))
     }
 
+    /** The saved text used by search is out of date once the PDF changes. */
+    fun clearText(doc: Long) = writableDatabase.execSQL("DELETE FROM pagetext WHERE doc=$doc")
+
     fun changedSince(time: Long): Int =
         listOf("docs", "marks", "bookmarks", "notes", "cards").sumOf { number("SELECT COUNT(*) FROM $it WHERE updated>?", time) } +
             number("SELECT COUNT(*) FROM tombstones WHERE kind<>'doc' AND t>?", time)

@@ -62,9 +62,10 @@ pop-up notification and an Update dialog. Android may delay background checks to
 
 ## PDF editing
 
-- **Edit text tool**: tap a line, or drag a box over any area (works on scanned pages), then change the words, colour, size or bold.
-- **Edit text / Remove text** for part of a line: press and hold a word, drag to the end, then choose it. The old text is
-  covered, not erased from the file, so do not use it to hide private details.
+- **Edit text tool**: tap a line, or drag a box, and change the words, colour, size or bold. The old
+  letters are removed from the page and the new ones written on the same line. The PDF's own font is
+  used when it has all the letters needed; otherwise a similar font. Bangla is added as a picture.
+- On scanned pages, and where text sits inside a reusable block, the area is covered instead.
 - **Save** makes the edits part of the PDF kept in the app. This cannot be undone.
 - **Save as copy** adds a second document to the library with the same edits, still editable.
 - **Export to phone** writes a PDF file that other apps can open.
@@ -85,7 +86,7 @@ Results are saved as new documents. Blank and duplicate pages are under **Edit p
 - Payments (the Upgrade button says Coming soon)
 - Bangla app menus
 - Reading text from scanned pages (OCR)
-- Rewriting the PDF's own text (Edit text covers it and writes on top)
+- Re-flowing whole paragraphs or pages after an edit
 
 ## Credits
 

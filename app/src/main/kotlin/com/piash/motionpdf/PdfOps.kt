@@ -19,6 +19,18 @@ internal class Place(page: PDPage) {
     val width = if (turn % 180 == 0) box.width else box.height
     val height = if (turn % 180 == 0) box.height else box.width
 
+    /** The other way round: a PDF point as fractions of the page on screen. */
+    fun screen(px: Float, py: Float): Pair<Float, Float> {
+        val x = (px - box.lowerLeftX) / box.width
+        val y = (py - box.lowerLeftY) / box.height
+        return when (turn) {
+            90 -> y to x
+            180 -> 1 - x to y
+            270 -> 1 - y to 1 - x
+            else -> x to 1 - y
+        }
+    }
+
     fun at(x: Float, y: Float): Pair<Float, Float> {
         val left = box.lowerLeftX
         val bottom = box.lowerLeftY

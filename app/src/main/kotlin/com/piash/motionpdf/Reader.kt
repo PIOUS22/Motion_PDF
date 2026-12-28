@@ -1,5 +1,13 @@
 package com.piash.motionpdf
 
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowCompat
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.activity.compose.BackHandler
+import android.content.res.Configuration
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -117,7 +125,28 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
     var zoom by remember { mutableFloatStateOf(1f) }
     val sideways = rememberScrollState()
     val upDown = rememberScrollState() // used in single page mode
-    var controls by remember { mutableStateOf(true) }
+    var controls by remember { mutableStateOf(true) } // false = full screen
+
+    // full screen also hides the phone's status and navigation bars; a swipe from the edge peeks at them
+    val window = LocalView.current
+    DisposableEffect(controls) {
+        val bars = WindowCompat.getInsetsController(app.activity.window, window)
+        if (!controls) {
+            bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose { bars.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+    BackHandler(enabled = !controls) { controls = true }
+    // leaving the reader gives the screen back to the phone's own rotation setting
+    DisposableEffect(Unit) {
+        onDispose { app.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    }
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    fun turnScreen() {
+        app.activity.requestedOrientation =
+            if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
     var sheet by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var jumping by remember { mutableStateOf(false) }
@@ -147,10 +176,26 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
             app.changed()
         }
     }
-    fun replace(s: Selection, text: String) {
-        history.add(app.db, Mark(0, id, s.page, "replace", 0xFF0F172A.toInt(), 0f, s.corners, text, ""))
-        app.changed()
+    /** Changes the PDF's own words. A scanned page has none, so there the area is covered instead. */
+    fun rewrite(edit: Mark) {
+        if (busy) return
+        busy = true
         selection = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { editPdfText(context, app, doc, history, edit) } }
+            busy = false
+            result.onSuccess {
+                if (it == Rewrite.NothingFound) {
+                    val boxes = if (edit.points.size == 2) rows(edit.points, pdf.ratio(edit.page)) else edit.points
+                    history.add(app.db, edit.copy(points = boxes, color = if (edit.color == 0) 0xFF0F172A.toInt() else edit.color))
+                    toast(context, "No real text here, so it was covered and written over")
+                } else {
+                    attempt++ // open the changed file
+                    if (it == Rewrite.SimilarFont) toast(context, "The PDF's font lacks some letters, so a similar font was used")
+                }
+            }.onFailure { toast(context, "Could not change the text: ${it.message}") }
+            app.changed()
+        }
     }
     fun markSelection(s: Selection, type: String, color: Int, comment: String = "") {
         track(context, "Highlights")
@@ -174,6 +219,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
         Column {
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (controls) {
                 Row(Modifier.background(MaterialTheme.colorScheme.surface), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(app::back) { Icon(Icons.back, "Back") }
@@ -182,6 +228,8 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                         Text(doc.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Muted("Page ${page + 1} of ${pdf.pages}")
                     }
+                    IconButton(::turnScreen) { Icon(Icons.rotate, "Rotate screen") }
+                    IconButton({ controls = false; style.tool = Tool.Select }) { Icon(Icons.fullScreen, "Full screen") }
                     IconButton({ app.go(Route.Search(id)) }) { Icon(Icons.search, "Search") }
                     IconButton({
                         if (bookmark == null) app.db.insert("bookmarks", "doc" to id, "page" to page, "title" to "Page ${page + 1}", "note" to "")
@@ -196,7 +244,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                     Box {
                         IconButton({ menu = true }) { Icon(Icons.more, "More") }
                         DropdownMenu(menu, { menu = false }) {
-                            DropdownMenuItem({ Text("Focus mode") }, { menu = false; controls = false; style.tool = Tool.Select })
+                            DropdownMenuItem({ Text("Full screen") }, { menu = false; controls = false; style.tool = Tool.Select })
                             DropdownMenuItem({ Text("Study assistant") }, { menu = false; app.go(Route.Assistant(id, page)) })
                             DropdownMenuItem({ Text("Edit pages") }, { menu = false; app.go(Route.Pages(id)) })
                             DropdownMenuItem({ Text("Document tools") }, { menu = false; app.go(Route.Tools(id)) })
@@ -221,8 +269,8 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                         }
                     }
                     VerticalDivider(Modifier.height(28.dp))
-                    IconButton({ history.undo(app.db); app.changed() }, enabled = history.canUndo) { Icon(Icons.undo, "Undo") }
-                    IconButton({ history.redo(app.db); app.changed() }, enabled = history.canRedo) { Icon(Icons.redo, "Redo") }
+                    IconButton({ if (history.undo(app.db)) { fileChanged(context, app, id); attempt++ }; app.changed() }, enabled = history.canUndo) { Icon(Icons.undo, "Undo") }
+                    IconButton({ if (history.redo(app.db)) { fileChanged(context, app, id); attempt++ }; app.changed() }, enabled = history.canRedo) { Icon(Icons.redo, "Redo") }
                     TextButton({ saving = "choose" }, enabled = !busy) { Text("Save", fontWeight = FontWeight.Bold) }
                 }
                 HorizontalDivider()
@@ -237,7 +285,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                     ) {
                         listOf<Pair<String, () -> Unit>>(
                             "Edit text" to { replacing = s },
-                            "Remove text" to { replace(s, "") },
+                            "Remove text" to { rewrite(Mark(0, id, s.page, "replace", 0, 1f, s.corners, "", "")) },
                             "Highlight" to { markSelection(s, "highlight", style.lineColor) },
                             "Underline" to { markSelection(s, "underline", style.lineColor) },
                             "Copy" to { clipboard.setText(AnnotatedString(s.text)); selection = null },
@@ -277,7 +325,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                     val view: @Composable (Int) -> Unit = { i ->
                         PageView(
                             app, pdf, file, words, history, id, i, px, tint, marks.filter { it.page == i }, style,
-                            selection?.takeIf { it.page == i }, { selection = it }, { draft = it }
+                            selection?.takeIf { it.page == i }, { selection = it }, { draft = it }, { rewrite(it) }
                         )
                     }
                     Box(Modifier.fillMaxSize().horizontalScroll(sideways, enabled = free)) {
@@ -321,7 +369,8 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                 if (selection == null) BottomBar(app)
             } else Row(Modifier.fillMaxWidth().padding(8.dp), Arrangement.Center, Alignment.CenterVertically) {
                 IconButton({ show(page - 1) }, enabled = page > 0) { Icon(Icons.back, "Previous page") }
-                Secondary("Show controls") { controls = true }
+                Secondary("Exit full screen") { controls = true }
+                IconButton(::turnScreen) { Icon(Icons.rotate, "Rotate screen") }
                 IconButton({ show(page + 1) }, enabled = page < pdf.pages - 1) { Icon(Icons.next, "Next page") }
             }
         }
@@ -348,11 +397,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
         }
     }
     replacing?.let { s ->
-        TextEditor(Mark(0, id, s.page, "replace", 0xFF0F172A.toInt(), 1f, s.corners, s.text, ""), { replacing = null }) {
-            history.add(app.db, it)
-            app.changed()
-            selection = null
-        }
+        TextEditor(Mark(0, id, s.page, "replace", 0, 1f, s.corners, s.text, ""), { replacing = null }) { rewrite(it) }
     }
     if (sheet == "style") ModalBottomSheet({ sheet = "" }) { StyleSheet(app, style) { sheet = "" } }
     if (sheet == "navigate") ModalBottomSheet({ sheet = "" }) {
@@ -454,7 +499,7 @@ private fun select(page: Int, words: List<Word>, from: Offset, to: Offset): Sele
 private fun PageView(
     app: AppState, pdf: Pdf, file: File, words: PageWords, history: History, doc: Long, index: Int, px: Int,
     tint: String, marks: List<Mark>, style: Style, selection: Selection?,
-    onSelect: (Selection?) -> Unit, onNote: (Draft) -> Unit
+    onSelect: (Selection?) -> Unit, onNote: (Draft) -> Unit, onRewrite: (Mark) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -496,7 +541,7 @@ private fun PageView(
         }
         Canvas(
             Modifier.fillMaxSize()
-                .pointerInput(tool, marks) {
+                .pointerInput(tool, marks, words) {
                     detectTapGestures { at ->
                         val x = at.x / size.width
                         val y = at.y / size.height
@@ -514,7 +559,7 @@ private fun PageView(
                                     val found = withContext(Dispatchers.IO) { runCatching { words.words(index) }.getOrDefault(emptyList()) }
                                     val line = lineAt(found, x, y)
                                     if (line != null) editing =
-                                        Mark(0, doc, index, "replace", 0xFF0F172A.toInt(), 1f, line.second, line.first, "")
+                                        Mark(0, doc, index, "replace", 0, 1f, line.second, line.first, "")
                                     else toast(
                                         context,
                                         if (found.isEmpty()) "No text found on this page. Drag a box over the words instead"
@@ -541,7 +586,7 @@ private fun PageView(
                         }
                     )
                 }
-                .pointerInput(tool) {
+                .pointerInput(tool, words) {
                     if (tool in listOf(Tool.Select, Tool.Eraser, Tool.Text, Tool.Note)) return@pointerInput
                     detectDragGestures(
                         onDragStart = { line = listOf(it) },
@@ -565,7 +610,7 @@ private fun PageView(
                                         runCatching { textIn(file, index, rect[0].first, rect[0].second, rect[1].first, rect[1].second) }.getOrDefault("")
                                     }
                                     editing = Mark(
-                                        0, doc, index, "replace", 0xFF0F172A.toInt(), 1f, rows(rect, ratio),
+                                        0, doc, index, "replace", 0, 1f, rect,
                                         old.trim().replace(Regex("\\s+"), " "), ""
                                     )
                                 }
@@ -623,8 +668,11 @@ private fun PageView(
     }
     editing?.let { m ->
         TextEditor(m, { editing = null }) { changed ->
-            if (m.id == 0L) history.add(app.db, changed) else history.swap(app.db, m, changed)
-            app.changed()
+            if (m.id == 0L) onRewrite(changed)
+            else {
+                history.swap(app.db, m, changed)
+                app.changed()
+            }
         }
     }
     opened?.let { m ->

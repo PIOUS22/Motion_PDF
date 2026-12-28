@@ -69,6 +69,7 @@ fun TextEditor(mark: Mark, onDismiss: () -> Unit, onSave: (Mark) -> Unit) {
                         Box(circle.clickable { color = c })
                     }
                 }
+                if (mark.color == 0) Muted("Pick a colour only if you want to change it.")
                 if (replacing) {
                     Text("Size: ${(size * 100).toInt()}%")
                     Slider(size, { size = it }, valueRange = 0.6f..1.4f)

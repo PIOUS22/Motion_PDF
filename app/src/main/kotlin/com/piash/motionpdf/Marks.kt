@@ -16,7 +16,10 @@ import androidx.compose.ui.text.drawText
 import kotlin.math.abs
 
 /** old was taken away, new was put in; either may be missing. */
-private class Change(val old: Mark?, val new: Mark?)
+private class Change(val old: Mark?, val new: Mark?, val files: Files? = null)
+
+/** The PDF itself changed: copies from before and after, and the file they belong to. */
+private class Files(val target: java.io.File, val before: java.io.File, val after: java.io.File)
 
 /** Undo and redo for one document. Lasts until the app is closed. */
 class History {
@@ -37,18 +40,26 @@ class History {
         record(Change(old, new.copy(id = db.addMark(new))))
     }
 
-    fun undo(db: Db) {
-        val change = done.removeLastOrNull() ?: return
+    fun changedFile(target: java.io.File, before: java.io.File, after: java.io.File) =
+        record(Change(null, null, Files(target, before, after)))
+
+    /** Returns true if the PDF file itself was changed, so it has to be opened again. */
+    fun undo(db: Db): Boolean {
+        val change = done.removeLastOrNull() ?: return false
         change.new?.let { db.delete("marks", it.id) }
         change.old?.let { db.addMark(it, keepId = true) }
+        change.files?.let { it.before.copyTo(it.target, overwrite = true) }
         undone.add(change)
+        return change.files != null
     }
 
-    fun redo(db: Db) {
-        val change = undone.removeLastOrNull() ?: return
+    fun redo(db: Db): Boolean {
+        val change = undone.removeLastOrNull() ?: return false
         change.old?.let { db.delete("marks", it.id) }
         change.new?.let { db.addMark(it, keepId = true) }
+        change.files?.let { it.after.copyTo(it.target, overwrite = true) }
         done.add(change)
+        return change.files != null
     }
 
     /** After Save the marks are part of the page, so there is nothing left to undo. */

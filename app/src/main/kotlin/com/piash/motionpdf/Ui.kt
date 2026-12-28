@@ -93,6 +93,8 @@ private fun icon(path: String): ImageVector =
 
 object Icons {
     val home = icon("M4 11 L12 4 L20 11 V20 H4 Z")
+    val fullScreen = icon("M4 9 V4 H9 M15 4 H20 V9 M20 15 V20 H15 M9 20 H4 V15")
+    val rotate = icon("M5 12 A7 7 0 1 0 8 6 M8 2 V6 H12")
     val library = icon("M5 4 V20 M10 4 V20 M14 5 L20 19")
     val notes = icon("M5 3 H19 V21 H5 Z M8 8 H16 M8 12 H16 M8 16 H13")
     val study = icon("M12 3 A9 9 0 1 0 12.01 3 Z M12 7 V12 L15 14")
