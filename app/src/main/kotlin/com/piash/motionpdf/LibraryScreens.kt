@@ -52,15 +52,20 @@ fun HomeScreen(app: AppState) {
     val minutes = app.db.minutes(app.db.today())
     val hour = LocalTime.now().hour
     val greeting = if (hour < 12) "Good morning" else if (hour < 17) "Good afternoon" else "Good evening"
+    var held by remember { mutableStateOf<Doc?>(null) }
+    val listed = docs.filter { onHomeList(app, it) }
     Screen(greeting, actions = {
         Secondary("Search") { app.go(Route.Search()) }
         IconButton({ app.go(Route.Settings) }) { Icon(Icons.sliders, "App settings") }
     }) {
-        val last = docs.filter { it.opened > 0 }.maxByOrNull { it.opened }
+        val last = listed.filter { it.opened > 0 }.maxByOrNull { it.opened }
         if (last != null) {
             Heading("Continue reading")
             Box8 {
-                BookRow(cover(last.id), last.name, "Page ${last.lastPage + 1} of ${last.pages}", last.progress) { app.go(Route.Reader(last.id)) }
+                BookRow(
+                    cover(last.id), last.name, "Page ${last.lastPage + 1} of ${last.pages}", last.progress,
+                    onLongClick = { held = last }
+                ) { app.go(Route.Reader(last.id)) }
                 Primary("Continue reading", Modifier.fillMaxWidth()) { app.go(Route.Reader(last.id)) }
             }
         }
@@ -80,13 +85,17 @@ fun HomeScreen(app: AppState) {
         if (docs.isEmpty()) Empty("No PDFs yet", "Add your first textbook to start reading.", "Add PDF") { app.tab(Route.Library) }
         else {
             Heading("Recent documents")
-            docs.filter { it.id != last?.id }.take(4).forEach { d ->
-                BookRow(cover(d.id), d.name, if (d.opened == 0L) "Not opened yet" else "Opened ${date(d.opened)}", d.progress) {
+            listed.filter { it.id != last?.id }.take(4).forEach { d ->
+                BookRow(
+                    cover(d.id), d.name, if (d.opened == 0L) "Not opened yet" else "Opened ${date(d.opened)}", d.progress,
+                    onLongClick = { held = d }
+                ) {
                     app.go(Route.Reader(d.id))
                 }
             }
         }
     }
+    held?.let { FileMenu(app, it, onHome = true) { held = null } }
 }
 
 /** Grey shapes shown while the library loads. */
@@ -114,6 +123,7 @@ fun LibraryScreen(app: AppState) {
     var adding by remember { mutableStateOf(false) }
     var sorting by remember { mutableStateOf(false) }
     var loaded by remember { mutableStateOf<List<Doc>?>(null) }
+    var held by remember { mutableStateOf<Doc?>(null) }
     LaunchedEffect(app.version) { loaded = withContext(Dispatchers.IO) { app.db.docs() } }
     val docs = loaded
     var shown = docs.orEmpty().filter { it.name.contains(query, true) || it.subject.contains(query, true) }
@@ -145,7 +155,7 @@ fun LibraryScreen(app: AppState) {
                 if (grid) shown.chunked(2).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         row.forEach { d ->
-                            Column(Modifier.weight(1f).clickable { app.go(Route.Details(d.id)) }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Column(Modifier.weight(1f).combinedClickable(onClick = { app.go(Route.Details(d.id)) }, onLongClick = { held = d }), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Box(Modifier.fillMaxWidth().aspectRatio(0.75f).clip(RoundedCornerShape(8.dp)).background(cover(d.id)))
                                 Text(d.name, maxLines = 2, fontWeight = FontWeight.SemiBold)
                                 Bar(d.progress)
@@ -153,7 +163,10 @@ fun LibraryScreen(app: AppState) {
                         }
                         if (row.size == 1) Spacer(Modifier.weight(1f))
                     }
-                } else shown.forEach { d -> BookRow(cover(d.id), d.name, details(d), d.progress) { app.go(Route.Details(d.id)) } }
+                } else shown.forEach { d ->
+                    BookRow(cover(d.id), d.name, details(d), d.progress, onLongClick = { held = d }) { app.go(Route.Details(d.id)) }
+                }
+                Muted("Press and hold a file for more options.")
             }
         }
     }
@@ -162,6 +175,7 @@ fun LibraryScreen(app: AppState) {
         app.prefs.edit().putString("sort", it).apply()
     }
     if (adding) ImportSheet(app) { adding = false }
+    held?.let { FileMenu(app, it, onHome = false) { held = null } }
 }
 
 @Composable
@@ -200,6 +214,7 @@ fun FoldersScreen(app: AppState) {
     var current by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf("") }
+    var held by remember { mutableStateOf<Doc?>(null) }
     val docs = remember(app.version) { app.db.docs() }
     val folders = remember(app.version) { app.db.folders() }
     fun up() { current = current.substringBeforeLast('/', "") }
@@ -225,9 +240,14 @@ fun FoldersScreen(app: AppState) {
         if (current.isNotEmpty()) {
             Heading("Files here")
             if (inside.isEmpty()) Muted("No files. Use Move on a document to put it here.")
-            inside.forEach { d -> BookRow(cover(d.id), d.name, "${d.pages} pages, ${mb(d.size)}", d.progress) { app.go(Route.Details(d.id)) } }
+            inside.forEach { d ->
+                BookRow(cover(d.id), d.name, "${d.pages} pages, ${mb(d.size)}", d.progress, onLongClick = { held = d }) {
+                    app.go(Route.Details(d.id))
+                }
+            }
         } else if (children.isEmpty()) Muted("No folders yet.")
     }
+    held?.let { FileMenu(app, it, onHome = false) { held = null } }
     if (creating) Ask("New folder", listOf("Name"), onDismiss = { creating = false }) {
         val name = it[0].replace("/", " ").trim()
         if (name.isNotEmpty()) { app.db.addFolder(if (current.isEmpty()) name else "$current/$name"); app.changed() }

@@ -203,8 +203,13 @@ fun Bar(value: Float) {
 }
 
 @Composable
-fun BookRow(color: Color, title: String, subtitle: String, progress: Float, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
+fun BookRow(
+    color: Color, title: String, subtitle: String, progress: Float, onLongClick: (() -> Unit)? = null, onClick: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Box(Modifier.size(40.dp, 54.dp).clip(RoundedCornerShape(4.dp)).background(color))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
