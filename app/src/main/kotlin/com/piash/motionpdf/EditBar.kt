@@ -43,18 +43,19 @@ class LineEdit(val page: Int, first: List<Pair<Float, Float>>, found: String, va
     var italic by mutableStateOf<Boolean?>(null)
     var underline by mutableStateOf(false)
     var strike by mutableStateOf(false)
+    var align by mutableIntStateOf(0) // 0 keeps the place, then left, centre, right
     var typing by mutableStateOf(adding)
 
     val isBold get() = bold ?: heavyName(look?.font ?: "")
     val isItalic get() = italic ?: slantName(look?.font ?: "")
 
     /** True if the words themselves have to be written again. */
-    val rewrites get() = text != old || color != 0 || scale != 1f || family != 0 ||
+    val rewrites get() = text != old || color != 0 || scale != 1f || family != 0 || align != 0 ||
         isBold != heavyName(look?.font ?: "") || isItalic != slantName(look?.font ?: "")
 
     val changed get() = if (adding) text.isNotBlank() else rewrites || underline || strike
 
-    fun style() = EditStyle(color, scale, bold, italic, underline, strike, family)
+    fun style() = EditStyle(color, scale, bold, italic, underline, strike, family, align)
 }
 
 @Composable
@@ -121,7 +122,7 @@ private fun Letter(letter: String, on: Boolean, enabled: Boolean, click: () -> U
 fun EditBar(
     edit: LineEdit?, placing: Boolean, canUndo: Boolean, canRedo: Boolean,
     onUndo: () -> Unit, onRedo: () -> Unit, onAdd: () -> Unit, onApply: () -> Unit,
-    onDelete: () -> Unit, onCancel: () -> Unit, onClose: () -> Unit
+    onDelete: () -> Unit, onCancel: () -> Unit, onClose: () -> Unit, onFind: () -> Unit
 ) {
     val focus = remember { FocusRequester() }
     val compact = LocalConfiguration.current.screenHeightDp < 500
@@ -194,6 +195,13 @@ fun EditBar(
             Letter("I", edit?.isItalic == true, written) { edit?.let { it.italic = !it.isItalic } }
             Letter("U", edit?.underline == true, written) { edit?.let { it.underline = !it.underline } }
             Letter("S", edit?.strike == true, written) { edit?.let { it.strike = !it.strike } }
+            VerticalDivider(Modifier.height(32.dp).padding(horizontal = 4.dp))
+            listOf("Left", "Center", "Right").forEachIndexed { i, label ->
+                TextButton({ edit?.let { it.align = if (it.align == i + 1) 0 else i + 1 } }, enabled = written) {
+                    Text(t(label), fontWeight = if (edit?.align == i + 1) FontWeight.Bold else FontWeight.Normal)
+                }
+            }
+            TextButton(onFind) { Text(t("Find and replace")) }
             VerticalDivider(Modifier.height(32.dp).padding(horizontal = 4.dp))
             penColors.forEach { c ->
                 var circle = Modifier.padding(horizontal = 4.dp).size(30.dp).clip(CircleShape).background(Color(c))

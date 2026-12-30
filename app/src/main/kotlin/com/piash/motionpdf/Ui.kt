@@ -1,6 +1,9 @@
 package com.piash.motionpdf
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -30,22 +33,36 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-val Indigo = Color(0xFF4F46E5)
+private val Teal = Color(0xFF00373A)
+private val Ice = Color(0xFF8BDFE6)
 private val light = lightColorScheme(
-    primary = Indigo, onPrimary = Color.White, background = Color(0xFFF8FAFC), surface = Color.White,
-    onBackground = Color(0xFF0F172A), onSurface = Color(0xFF0F172A), onSurfaceVariant = Color(0xFF64748B),
-    outline = Color(0xFFE2E8F0), outlineVariant = Color(0xFFE2E8F0), surfaceVariant = Color(0xFFE2E8F0),
-    secondaryContainer = Color(0xFFE0E7FF), surfaceContainer = Color.White, surfaceContainerLow = Color.White,
-    surfaceContainerHigh = Color.White, surfaceContainerHighest = Color(0xFFF1F5F9)
+    primary = Teal, onPrimary = Color.White, primaryContainer = Color(0xFF0B5356), onPrimaryContainer = Color.White,
+    background = Color(0xFFEFF0F2), surface = Color.White, onBackground = Color(0xFF0D292D), onSurface = Color(0xFF0D292D),
+    onSurfaceVariant = Color(0xFF4F6568), outline = Color(0xFFCBD6D8), outlineVariant = Color(0xFFDCE5E6),
+    surfaceVariant = Color(0xFFDCE5E6), secondaryContainer = Color(0xFFB5EBEE), onSecondaryContainer = Teal,
+    surfaceContainer = Color.White, surfaceContainerLow = Color.White, surfaceContainerHigh = Color.White,
+    surfaceContainerHighest = Color(0xFFF0F1F3)
 )
 private val dark = darkColorScheme(
-    primary = Color(0xFF818CF8), onPrimary = Color(0xFF0B1020), background = Color(0xFF0B1020),
-    surface = Color(0xFF111827), onBackground = Color(0xFFF1F5F9), onSurface = Color(0xFFF1F5F9),
-    onSurfaceVariant = Color(0xFF94A3B8), outline = Color(0xFF334155), outlineVariant = Color(0xFF334155),
-    surfaceVariant = Color(0xFF334155), surfaceContainer = Color(0xFF111827),
-    surfaceContainerLow = Color(0xFF111827), surfaceContainerHigh = Color(0xFF1E293B),
-    surfaceContainerHighest = Color(0xFF1E293B)
+    primary = Ice, onPrimary = Color(0xFF00363A), primaryContainer = Color(0xFF0B5356), onPrimaryContainer = Color.White,
+    background = Color(0xFF111416), surface = Color(0xFF1B2122), onBackground = Color(0xFFE8F1F2), onSurface = Color(0xFFE8F1F2),
+    onSurfaceVariant = Color(0xFF9FB3B5), outline = Color(0xFF344142), outlineVariant = Color(0xFF2A3536),
+    surfaceVariant = Color(0xFF2A3536), secondaryContainer = Color(0xFF0B5356), onSecondaryContainer = Color.White,
+    surfaceContainer = Color(0xFF1B2122), surfaceContainerLow = Color(0xFF1B2122),
+    surfaceContainerHigh = Color(0xFF222A2B), surfaceContainerHighest = Color(0xFF2A3536)
 )
+
+/** The dark teal of the design's buttons and banners, in both themes. */
+@Composable
+fun brand(): Color = if (MaterialTheme.colorScheme.background.luminance() > 0.5f) Teal else Color(0xFF0B5356)
+
+/** The sky that fades into the page behind every screen. */
+@Composable
+fun Modifier.appBackground(): Modifier {
+    val day = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val bottom = MaterialTheme.colorScheme.background
+    return background(Brush.verticalGradient(0f to (if (day) Ice else Color(0xFF00363A)), 0.55f to bottom, 1f to bottom))
+}
 
 val highlightColors = listOf(0xFFFDE047, 0xFF86EFAC, 0xFF93C5FD, 0xFFF9A8D4, 0xFFFDBA74).map { it.toInt() }
 val penColors = listOf(0xFF0F172A, 0xFF2563EB, 0xFFEF4444, 0xFF16A34A, 0xFFF59E0B).map { it.toInt() }
@@ -77,7 +94,7 @@ fun AppTheme(isDark: Boolean, font: String, content: @Composable () -> Unit) {
         colorScheme = if (isDark) dark else light,
         shapes = Shapes(
             extraSmall = RoundedCornerShape(8.dp), small = RoundedCornerShape(8.dp), medium = RoundedCornerShape(8.dp),
-            large = RoundedCornerShape(16.dp), extraLarge = RoundedCornerShape(16.dp)
+            large = RoundedCornerShape(22.dp), extraLarge = RoundedCornerShape(24.dp)
         ),
         typography = typography(if (font == "Inter") inter else FontFamily.Default),
         content = content
@@ -125,7 +142,31 @@ object Icons {
     val addText = icon("M4 6 H14 M9 6 V19 M14 16 H21 M17.500 12.500 V19.500")
     val stamp = icon("M9 4 H15 V8 L13.500 14 H10.500 L9 8 Z M5 14 H19 V17 H5 Z M5 21 H19")
     val measure = icon("M3 8 H21 V16 H3 Z M7 8 V12 M11 8 V11 M15 8 V12 M19 8 V11")
+    val plus = icon("M12 5 V19 M5 12 H19")
+    val scan = icon("M4 8 V4 H8 M16 4 H20 V8 M20 16 V20 H16 M8 20 H4 V16 M4 12 H20")
+    val sun = icon("M12 8 A4 4 0 1 0 12.01 8 Z M12 2 V4 M12 20 V22 M2 12 H4 M20 12 H22 M4.900 4.900 L6.300 6.300 M17.700 17.700 L19.100 19.100 M4.900 19.100 L6.300 17.700 M17.700 6.300 L19.100 4.900")
+    val folder = icon("M3 6 H10 L12 8 H21 V19 H3 Z")
+    val star = icon("M12 4 L14.500 9.200 L20 10 L16 14 L17 19.500 L12 16.800 L7 19.500 L8 14 L4 10 L9.500 9.200 Z")
+    val gear = icon("M12 9 A3 3 0 1 0 12.01 9 Z M12 3 V6 M12 18 V21 M3 12 H6 M18 12 H21 M5.600 5.600 L7.700 7.700 M16.300 16.300 L18.400 18.400 M5.600 18.400 L7.700 16.300 M16.300 7.700 L18.400 5.600")
+    val image = icon("M4 5 H20 V19 H4 Z M4 16 L9 11 L14 16 L17 13 L20 16 M15 8.500 H15.1")
+    val close = icon("M6 6 L18 18 M18 6 L6 18")
+    val arrow = icon("M5 19 L19 5 M10 5 H19 V14")
     val redo = icon("M15 6 L20 11 L15 16 M20 11 H10 C2 11 2 20 10 20")
+}
+
+@Composable
+fun RoundButton(picture: ImageVector, label: String, onClick: () -> Unit) {
+    Surface(Modifier.size(48.dp), shape = CircleShape, color = MaterialTheme.colorScheme.surface) {
+        IconButton(onClick) { Icon(picture, t(label)) }
+    }
+}
+
+/** A white rounded card without a border. */
+@Composable
+fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), content = content)
+    }
 }
 
 @Composable
@@ -135,12 +176,17 @@ fun Screen(
 ) {
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Row(
-            Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 12.dp).heightIn(min = 44.dp),
+            Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 14.dp).heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (onBack != null) Secondary("Back", onClick = onBack)
-            Text(title, Modifier.weight(1f), fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (onBack != null) RoundButton(Icons.back, "Back", onBack)
+            Text(
+                t(title), Modifier.weight(1f), fontSize = if (onBack == null) 28.sp else 20.sp, fontWeight = FontWeight.Bold,
+                textAlign = if (onBack == null) TextAlign.Start else TextAlign.Center,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
             actions()
+            if (onBack != null) Spacer(Modifier.widthIn(min = 8.dp))
         }
         val state = rememberScrollState()
         Column(
@@ -152,21 +198,22 @@ fun Screen(
 
 @Composable
 fun Primary(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
-    Button(onClick, modifier.heightIn(min = 44.dp), enabled = enabled, shape = RoundedCornerShape(8.dp), contentPadding = PaddingValues(horizontal = 14.dp)) {
-        Text(text, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-    }
+    Button(
+        onClick, modifier.heightIn(min = 46.dp), enabled = enabled, shape = CircleShape,
+        colors = ButtonDefaults.buttonColors(containerColor = brand(), contentColor = Color.White),
+        contentPadding = PaddingValues(horizontal = 16.dp)
+    ) { Text(t(text), fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center) }
 }
 
 @Composable
 fun Secondary(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    OutlinedButton(
-        onClick, modifier.heightIn(min = 44.dp), shape = RoundedCornerShape(8.dp),
-        contentPadding = PaddingValues(horizontal = 14.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        colors = ButtonDefaults.outlinedButtonColors(
+    Button(
+        onClick, modifier.heightIn(min = 46.dp), shape = CircleShape,
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        colors = ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface
         )
-    ) { Text(text, fontWeight = FontWeight.SemiBold, maxLines = 1) }
+    ) { Text(t(text), fontWeight = FontWeight.SemiBold, maxLines = 1) }
 }
 
 @Composable
@@ -181,15 +228,15 @@ fun Box8(
     modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, onLongClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    var m = modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+    var m = modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
     if (onClick != null || onLongClick != null) m = m.combinedClickable(onClick = onClick ?: {}, onLongClick = onLongClick)
-    Surface(m, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
+    Surface(m, shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
 }
 
 @Composable
-fun Heading(text: String) = Text(text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+fun Heading(text: String) = Text(t(text), fontSize = 18.sp, fontWeight = FontWeight.Bold)
 
 @Composable
 fun Muted(text: String, modifier: Modifier = Modifier) =
@@ -223,11 +270,10 @@ fun BookRow(
 @Composable
 fun Setting(label: String, value: String = "", onClick: () -> Unit = {}) {
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 14.dp)) {
-            Text(label, Modifier.weight(1f))
-            Muted(value)
+        Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(t(label), Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+            Muted(t(value))
         }
-        HorizontalDivider()
     }
 }
 
@@ -237,8 +283,8 @@ fun Empty(title: String, text: String, button: String? = null, onClick: () -> Un
         Modifier.fillMaxWidth().padding(vertical = 64.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-        Muted(text)
+        Text(t(title), fontSize = 20.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        Muted(t(text))
         if (button != null) Primary(button, Modifier.fillMaxWidth(), onClick = onClick)
     }
 }

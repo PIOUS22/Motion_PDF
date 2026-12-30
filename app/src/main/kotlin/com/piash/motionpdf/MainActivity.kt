@@ -26,6 +26,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.shape.CircleShape
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
@@ -39,7 +44,16 @@ sealed interface Route {
     data object Notes : Route
     data object Study : Route
     data object Profile : Route
-    data object Folders : Route
+    data object Find : Route
+    data object Favorites : Route
+    data object Hub : Route
+    data object Scan : Route
+    data object Merge : Route
+    data class Recent(val only: String = "") : Route
+    data class Convert(val start: String = "", val doc: Long = 0) : Route
+    data class Ocr(val doc: Long) : Route
+    data class Sign(val doc: Long, val page: Int) : Route
+    data class Protect(val doc: Long) : Route
     data object Bookmarks : Route
     data object Highlights : Route
     data object Flashcards : Route
@@ -64,11 +78,21 @@ class AppState(val activity: MainActivity) {
 
     /** Screens read this so they reload after the database changes. */
     var version by mutableIntStateOf(0)
+
+    /** Set on tablets, where the chosen file is shown beside the list. */
+    var wide = false
+    var selected by mutableStateOf(0L)
+
+    init {
+        pictureFolder = pdfDir(activity.applicationContext)
+        Lang.bangla = prefs.getBoolean("bangla", false)
+    }
     var theme by mutableStateOf(prefs.getString("theme", "System")!!)
 
     var font by mutableStateOf(prefs.getString("font", "Inter")!!)
     private val histories = HashMap<Long, History>()
     fun history(doc: Long) = histories.getOrPut(doc) { History() }
+    fun forgetHistories() = histories.clear()
 
     /** Set when the password reset link brought the person back. */
     var resetting by mutableStateOf(false)
@@ -179,9 +203,9 @@ class MainActivity : ComponentActivity() {
             if (Cloud.configured) fromLink(uri)
             return
         }
-        runCatching { importPdf(this, app.db, uri, "", "") }
+        runCatching { importFile(this, app.db, uri) }
             .onSuccess { app.changed(); app.go(Route.Reader(it)) }
-            .onFailure { toast(this, "This PDF could not be opened") }
+            .onFailure { toast(this, "This file could not be opened") }
     }
 }
 
@@ -206,7 +230,9 @@ private fun Root(app: AppState) {
     }
 
     AppTheme(dark, app.font) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Surface(
+            Modifier.fillMaxSize().appBackground(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground
+        ) {
             Box(Modifier.safeDrawingPadding()) {
                 when {
                     splash -> Splash()
@@ -283,134 +309,200 @@ private fun Main(app: AppState) {
     val context = LocalContext.current
     BackHandler(app.stack.size > 1) { app.back() }
 
-    Column(Modifier.fillMaxSize()) {
-        Updater.release?.let { release ->
-            Row(
-                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer).padding(12.dp, 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val progress = Updater.progress
-                Text(
-                    if (progress == null) "Version ${release.name} is ready" else "Downloading ${(progress * 100).toInt()}%",
-                    Modifier.weight(1f), color = MaterialTheme.colorScheme.onSecondaryContainer
-                )
-                Primary("Update", enabled = progress == null) { scope.launch { Updater.downloadAndInstall(context) } }
-            }
-        }
-        Box(Modifier.weight(1f)) {
-            key(route) {
-                when (route) {
-                    Route.Home -> HomeScreen(app)
-                    Route.Library -> LibraryScreen(app)
-                    Route.Folders -> FoldersScreen(app)
-                    is Route.Details -> DetailsScreen(app, route.doc)
-                    Route.Notes -> NotesScreen(app)
-                    is Route.NoteEdit -> NoteEditor(app, route)
-                    Route.Bookmarks -> BookmarksScreen(app)
-                    Route.Highlights -> HighlightsScreen(app)
-                    is Route.Search -> SearchScreen(app, route.doc)
-                    is Route.Reader -> ReaderScreen(app, route.doc, route.page)
-                    Route.Study -> StudyScreen(app)
-                    Route.Timer -> TimerScreen(app)
-                    Route.Flashcards -> FlashcardsScreen(app)
-                    is Route.Revise -> ReviseScreen(app, route.deck)
-                    is Route.Assistant -> AssistantScreen(app, route.doc, route.page, route.prompt)
-                    Route.Profile -> ProfileScreen(app)
-                    is Route.Account -> AccountScreen(app, route.page)
-                    is Route.Admin -> AdminScreen(app, route.tab)
-                    is Route.Pages -> PagesScreen(app, route.doc)
-                    is Route.Tools -> ToolsScreen(app, route.doc)
-                    Route.Settings -> SettingsScreen(app)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val tablet = maxWidth >= 840.dp && maxHeight >= 500.dp
+        val rail = tablet && route !is Route.Reader
+        val pane = tablet && (route == Route.Home || route == Route.Library || route == Route.Favorites || route is Route.Recent)
+        SideEffect { app.wide = pane }
+        Row(Modifier.fillMaxSize()) {
+            if (rail) Rail(app)
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                Updater.release?.let { release ->
+                    Row(
+                        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer).padding(12.dp, 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val progress = Updater.progress
+                        Text(
+                            if (progress == null) "Version ${release.name} is ready" else "Downloading ${(progress * 100).toInt()}%",
+                            Modifier.weight(1f), color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Primary("Update", enabled = progress == null) { scope.launch { Updater.downloadAndInstall(context) } }
+                    }
                 }
+                Box(Modifier.weight(1f)) {
+                    key(route) {
+                        when (route) {
+                            Route.Home -> HomeScreen(app)
+                            Route.Library -> LibraryScreen(app)
+                            Route.Favorites -> FavoritesScreen(app)
+                            Route.Hub -> HubScreen(app)
+                            Route.Find -> FindScreen(app)
+                            is Route.Recent -> RecentScreen(app, route.only)
+                            Route.Scan -> ScanScreen(app)
+                            Route.Merge -> MergeScreen(app)
+                            is Route.Convert -> ConvertScreen(app, route.start, route.doc)
+                            is Route.Ocr -> OcrScreen(app, route.doc)
+                            is Route.Sign -> SignatureScreen(app, route.doc, route.page)
+                            is Route.Protect -> ProtectScreen(app, route.doc)
+                            is Route.Details -> DetailsScreen(app, route.doc)
+                            Route.Notes -> NotesScreen(app)
+                            is Route.NoteEdit -> NoteEditor(app, route)
+                            Route.Bookmarks -> BookmarksScreen(app)
+                            Route.Highlights -> HighlightsScreen(app)
+                            is Route.Search -> SearchScreen(app, route.doc)
+                            is Route.Reader -> {
+                                val kind = remember { app.db.doc(route.doc)?.kind }
+                                if (kind == null || kind == Kind.Pdf) ReaderScreen(app, route.doc, route.page)
+                                else ViewerScreen(app, route.doc)
+                            }
+                            Route.Study -> StudyScreen(app)
+                            Route.Timer -> TimerScreen(app)
+                            Route.Flashcards -> FlashcardsScreen(app)
+                            is Route.Revise -> ReviseScreen(app, route.deck)
+                            is Route.Assistant -> AssistantScreen(app, route.doc, route.page, route.prompt)
+                            Route.Profile -> ProfileScreen(app)
+                            is Route.Account -> AccountScreen(app, route.page)
+                            is Route.Admin -> AdminScreen(app, route.tab)
+                            is Route.Pages -> PagesScreen(app, route.doc)
+                            is Route.Tools -> ToolsScreen(app, route.doc)
+                            Route.Settings -> SettingsScreen(app)
+                        }
+                    }
+                }
+                // the same screens as in the design have the bottom bar; the reader adds its own
+                val barred = route == Route.Home || route == Route.Library || route == Route.Hub || route == Route.Favorites ||
+                    route == Route.Settings || route is Route.Recent || route == Route.Notes || route == Route.Study ||
+                    route == Route.Profile || route == Route.Flashcards
+                if (barred && !tablet) BottomBar(app)
             }
+            if (pane) DetailPane(app)
         }
-        // the same screens as in the design have the bottom bar; the reader adds its own when controls show
-        val bare = route is Route.Revise || route is Route.Search || route is Route.Assistant ||
-            route is Route.Details || route == Route.Settings || route == Route.Timer || route is Route.Reader || route is Route.Pages || route is Route.Tools ||
-            route is Route.Admin || (route is Route.Account && route.page == "delete")
-        if (!bare) BottomBar(app)
     }
+}
+
+private val tabs: List<Triple<Route, String, ImageVector>>
+    get() = listOf(
+        Triple(Route.Home, "Home", Icons.home), Triple(Route.Library, "Files", Icons.folder),
+        Triple(Route.Hub, "Tools", Icons.pages), Triple(Route.Favorites, "Favorites", Icons.star),
+        Triple(Route.Settings, "Settings", Icons.gear)
+    )
+
+private fun currentTab(app: AppState): Route = when (app.stack.last()) {
+    is Route.Reader, Route.Bookmarks, Route.Highlights, is Route.Recent, is Route.Details -> Route.Library
+    Route.Notes, Route.Study, Route.Flashcards, Route.Profile, is Route.Account -> Route.Settings
+    else -> app.stack.lastOrNull { r -> tabs.any { it.first == r } } ?: Route.Home
 }
 
 @Composable
 fun BottomBar(app: AppState) {
-    val tabs = listOf(
-        Triple(Route.Home, "Home", Icons.home), Triple(Route.Library, "Library", Icons.library),
-        Triple(Route.Notes, "Notes", Icons.notes), Triple(Route.Study, "Study", Icons.study),
-        Triple(Route.Profile, "Profile", Icons.profile)
-    )
-    val current = when (app.stack.last()) {
-        is Route.Reader, Route.Folders, Route.Bookmarks, Route.Highlights -> Route.Library
-        is Route.NoteEdit -> Route.Notes
-        Route.Flashcards -> Route.Study
-        is Route.Account -> Route.Profile
-        else -> app.stack.lastOrNull { r -> tabs.any { it.first == r } }
-    }
-    HorizontalDivider()
-    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
-        tabs.forEach { (route, label, image) ->
-            val color = if (route == current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-            Column(Modifier.weight(1f).clickable { app.tab(route) }.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(image, null, tint = color)
-                Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = color)
+    val current = currentTab(app)
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp), color = MaterialTheme.colorScheme.surface) {
+        Row(Modifier.padding(horizontal = 4.dp, vertical = 6.dp)) {
+            tabs.forEach { (route, label, image) ->
+                val on = route == current
+                val color = if (on) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                Column(
+                    Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+                        .background(if (on) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                        .clickable { app.tab(route) }.padding(vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(image, null, tint = color)
+                    Text(t(label), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = color, maxLines = 1)
+                }
             }
         }
     }
 }
 
-/** The page with a yellow mark, as on the splash design. */
+/** The side menu of the tablet design. */
 @Composable
-private fun Logo() {
-    Box(Modifier.size(66.dp, 86.dp).clip(RoundedCornerShape(8.dp)).background(Indigo), Alignment.Center) {
-        Box(Modifier.fillMaxWidth().height(15.dp).background(Color(0xFFFDE047)))
+private fun Rail(app: AppState) {
+    val current = currentTab(app)
+    Column(Modifier.width(190.dp).fillMaxHeight().background(brand()).padding(12.dp), Arrangement.spacedBy(6.dp)) {
+        Text("MOTION PDF", Modifier.padding(12.dp), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        tabs.forEach { (route, label, image) ->
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                    .background(if (route == current) Color.White.copy(alpha = 0.18f) else Color.Transparent)
+                    .clickable { app.tab(route) }.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(image, null, tint = Color.White)
+                Spacer(Modifier.width(12.dp))
+                Text(t(label), color = Color.White, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+/** Facts about the chosen file, beside the list on a tablet. */
+@Composable
+private fun DetailPane(app: AppState) {
+    val d = remember(app.version, app.selected) { app.db.doc(app.selected) }
+    Column(
+        Modifier.width(300.dp).fillMaxHeight().background(MaterialTheme.colorScheme.surface).padding(20.dp),
+        Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally
+    ) {
+        if (d == null) Muted(t("Choose a file to see it here."))
+        else {
+            Spacer(Modifier.height(12.dp))
+            FileIcon(d.kind, 80.dp)
+            Text(d.fileName, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Setting("Type", d.extension.uppercase())
+            Setting("Size", size(d.size))
+            Setting("Modified", day(maxOf(d.opened, d.added)))
+            Primary("Open", Modifier.fillMaxWidth()) { app.go(Route.Reader(d.id)) }
+        }
     }
 }
 
 @Composable
 private fun Splash() {
     Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
-        Logo()
-        Spacer(Modifier.height(20.dp))
-        Text("Motion Pdf", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        FileIcon(Kind.Pdf, 92.dp)
+        Spacer(Modifier.height(24.dp))
+        Text("MOTION PDF", fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
-        Muted("Read, mark and revise")
+        Muted(t("Read, edit and manage documents"))
     }
 }
 
-/** A sketch of a marked page. */
+/** A page with the other file types floating round it, as in the design. */
 @Composable
 private fun Illustration() {
-    Surface(Modifier.fillMaxWidth(), shadowElevation = 4.dp) {
-        Column(Modifier.padding(26.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
-            val grey = MaterialTheme.colorScheme.surfaceVariant
-            val yellow = Color(0xFFFDE047)
-            listOf(
-                0.6f to MaterialTheme.colorScheme.onSurface, 1f to grey, 0.92f to yellow,
-                0.97f to grey, 0.7f to yellow, 0.88f to grey
-            ).forEach { (width, color) -> Box(Modifier.fillMaxWidth(width).height(9.dp).background(color)) }
+    Box(Modifier.fillMaxWidth().height(300.dp)) {
+        Surface(
+            Modifier.align(Alignment.Center).size(180.dp, 260.dp), shape = RoundedCornerShape(24.dp),
+            color = Color.White, shadowElevation = 6.dp
+        ) {
+            Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                listOf(0.6f, 1f, 0.9f, 1f, 0.7f, 0.95f, 0.8f, 0.5f).forEach {
+                    Box(Modifier.fillMaxWidth(it).height(10.dp).clip(CircleShape).background(Color(0xFFDCE5E6)))
+                }
+            }
         }
+        Box(Modifier.align(Alignment.TopStart).padding(start = 24.dp, top = 30.dp)) { FileIcon(Kind.Word, 56.dp) }
+        Box(Modifier.align(Alignment.TopEnd).padding(end = 24.dp, top = 56.dp)) { FileIcon(Kind.Ppt, 56.dp) }
+        Box(Modifier.align(Alignment.BottomStart).padding(start = 30.dp, bottom = 40.dp)) { FileIcon(Kind.Pdf, 62.dp) }
+        Box(Modifier.align(Alignment.BottomEnd).padding(end = 30.dp, bottom = 16.dp)) { FileIcon(Kind.Excel, 56.dp) }
     }
 }
 
 @Composable
 private fun Onboarding(done: () -> Unit) {
-    var step by remember { mutableIntStateOf(0) }
-    val pages = listOf(
-        "Read, mark and revise in one place" to "Highlight a textbook, add a note beside the page and turn it into a flashcard.",
-        "Your library works offline" to "PDFs are copied into the app. Your original files are never changed.",
-        "Build a study habit" to "Set a daily goal, use the focus timer and revise cards when they are due."
-    )
-    Column(Modifier.fillMaxSize().padding(20.dp)) {
-        Row(Modifier.fillMaxWidth(), Arrangement.End) { Secondary("Skip", onClick = done) }
-        Column(Modifier.weight(1f), Arrangement.Center) {
-            Illustration()
-            Spacer(Modifier.height(28.dp))
-            Text(pages[step].first, fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(16.dp))
-            Text(pages[step].second, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Muted("Step ${step + 1} of 3", Modifier.align(Alignment.CenterHorizontally))
-        Spacer(Modifier.height(12.dp))
-        Primary("Next", Modifier.fillMaxWidth()) { if (step == 2) done() else step++ }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(24.dp))
+        Illustration()
+        Spacer(Modifier.height(32.dp))
+        Text("PDF Reader, Read All Docs", fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(14.dp))
+        Text(
+            "Read, manage & organize all your documents easily in one place.", textAlign = TextAlign.Center,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(36.dp))
+        Primary("Get Started  →", Modifier.fillMaxWidth(), onClick = done)
     }
 }

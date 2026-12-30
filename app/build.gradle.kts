@@ -17,6 +17,8 @@ android {
         applicationId = "com.piash.motionpdf" // never change this, or updates stop installing
         minSdk = 26
         targetSdk = 35
+        // phones are ARM; leaving out the others keeps the APK small
+        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
         versionCode = build
         versionName = "1.0.$build"
         buildConfigField("String", "GITHUB_REPO", "\"$repo\"")
@@ -65,4 +67,6 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0") // text search, highlight text, contents
+    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0") // scan paper
+    implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0") // OCR, English and Bangla
 }

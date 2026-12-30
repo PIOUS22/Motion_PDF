@@ -68,10 +68,17 @@ import kotlin.math.abs
 
 private enum class Tool(val label: String, val icon: ImageVector) {
     Select("Select", Icons.select), EditText("Edit text", Icons.edit), Highlight("Highlight", Icons.highlight), Underline("Underline", Icons.underline),
-    Strike("Strikeout", Icons.strike), Pen("Pen", Icons.pen), Marker("Marker", Icons.marker),
+    Strike("Strike", Icons.strike), Pen("Draw", Icons.pen), Marker("Marker", Icons.marker),
     Eraser("Eraser", Icons.eraser), Shape("Shape", Icons.shape), Text("Text", Icons.text), Note("Note", Icons.note),
-    Stamp("Stamp", Icons.stamp), Measure("Measure", Icons.measure)
+    Stamp("Stamp", Icons.stamp), Measure("Measure", Icons.measure), Comment("Comment", Icons.addText),
+    Arrow("Arrow", Icons.arrow), Image("Image", Icons.image)
 }
+
+/** The tools of the Annotate screen, in the order of the design. */
+private val annotations = listOf(
+    Tool.Highlight, Tool.Underline, Tool.Strike, Tool.Note, Tool.Comment, Tool.Pen, Tool.Shape, Tool.Arrow,
+    Tool.Stamp, Tool.Marker, Tool.Text, Tool.Measure, Tool.Eraser
+)
 
 private val stamps = listOf(
     "APPROVED" to 0xFF16A34A.toInt(), "REJECTED" to 0xFFEF4444.toInt(), "DRAFT" to 0xFFF59E0B.toInt(),
@@ -120,7 +127,10 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
     var busy by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf<LineEdit?>(null) }
     var placing by remember { mutableStateOf(false) } // the next tap adds new text
-    var showTools by remember { mutableStateOf(true) } // in full screen
+    var annotating by remember { mutableStateOf(false) }
+    var choosingTool by remember { mutableStateOf(false) } // the Edit Tools sheet
+    var picture by remember { mutableStateOf<Long?>(null) } // the chosen picture
+    var finding by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val words = remember(attempt) { PageWords(file) }
     DisposableEffect(words) { onDispose { words.close() } }
@@ -253,6 +263,8 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
     fun closeEditing() {
         edit = null
         placing = false
+        picture = null
+        annotating = false
         style.tool = Tool.Select
     }
     fun markSelection(s: Selection, type: String, color: Int, comment: String = "") {
@@ -268,7 +280,9 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
         app.db.addRead(id, page)
     }
     val editing = style.tool == Tool.EditText
-    BackHandler(enabled = editing) { closeEditing() }
+    val imaging = style.tool == Tool.Image
+    val working = editing || imaging || annotating
+    BackHandler(enabled = working) { closeEditing() }
     // the size and font of the chosen line are read from the file
     LaunchedEffect(edit, edit?.corners, attempt) {
         val e = edit ?: return@LaunchedEffect
@@ -278,36 +292,20 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
     // a phone lying sideways has little height, so the bars are joined together there
     val compact = LocalConfiguration.current.screenHeightDp < 500
 
+    fun choose(t: Tool) {
+        selection = null
+        edit = null
+        placing = false
+        if (style.tool == t && t in listOf(Tool.Highlight, Tool.Underline, Tool.Strike, Tool.Pen, Tool.Shape, Tool.Marker, Tool.Text, Tool.Stamp, Tool.Arrow, Tool.Comment))
+            sheet = "style"
+        else style.tool = t
+    }
+
     @Composable
-    fun ToolRow(labels: Boolean, modifier: Modifier) {
-        Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp)) {
-                Tool.entries.forEach { t ->
-                    val on = style.tool == t
-                    val tint = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                    Column(
-                        Modifier.clip(RoundedCornerShape(8.dp))
-                            .background(if (on) MaterialTheme.colorScheme.primary else Color.Transparent)
-                            .clickable {
-                                selection = null
-                                edit = null
-                                placing = false
-                                if (on && t != Tool.Select && t != Tool.Eraser && t != Tool.Note && t != Tool.EditText && t != Tool.Measure) sheet = "style"
-                                else style.tool = t
-                            }
-                            .widthIn(min = 44.dp).heightIn(min = 44.dp).padding(horizontal = 6.dp, vertical = 4.dp),
-                        Arrangement.Center, Alignment.CenterHorizontally
-                    ) {
-                        Icon(t.icon, t.label, tint = tint)
-                        if (labels) Text(t.label, fontSize = 10.sp, color = tint, maxLines = 1)
-                    }
-                }
-            }
-            VerticalDivider(Modifier.height(28.dp))
-            IconButton(::undo, enabled = history.canUndo) { Icon(Icons.undo, "Undo") }
-            IconButton(::redo, enabled = history.canRedo) { Icon(Icons.redo, "Redo") }
-            TextButton({ saving = "choose" }, enabled = !busy) { Text("Save", fontWeight = FontWeight.Bold) }
-        }
+    fun UndoButtons() {
+        IconButton(::undo, enabled = history.canUndo) { Icon(Icons.undo, "Undo") }
+        IconButton(::redo, enabled = history.canRedo) { Icon(Icons.redo, "Redo") }
+        TextButton({ saving = "choose" }, enabled = !busy) { Text(t("Save"), fontWeight = FontWeight.Bold) }
     }
 
     @Composable
@@ -315,19 +313,21 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
         Box {
             IconButton({ menu = true }) { Icon(Icons.more, "More") }
             DropdownMenu(menu, { menu = false }) {
-                if (controls) DropdownMenuItem({ Text("Full screen") }, { menu = false; controls = false })
-                DropdownMenuItem({ Text("Search") }, { menu = false; app.go(Route.Search(id)) })
-                DropdownMenuItem({ Text(if (bookmark == null) "Bookmark this page" else "Remove bookmark") }, {
+                DropdownMenuItem({ Text(t("Edit tools")) }, { menu = false; choosingTool = true })
+                if (controls) DropdownMenuItem({ Text(t("Full screen")) }, { menu = false; controls = false })
+                DropdownMenuItem({ Text(t("Rotate screen")) }, { menu = false; turnScreen() })
+                DropdownMenuItem({ Text(t(if (bookmark == null) "Bookmark this page" else "Remove bookmark")) }, {
                     menu = false
                     if (bookmark == null) app.db.insert("bookmarks", "doc" to id, "page" to page, "title" to "Page ${page + 1}", "note" to "")
                     else app.db.delete("bookmarks", bookmark.id)
                     app.changed()
                 })
-                DropdownMenuItem({ Text("Study assistant") }, { menu = false; app.go(Route.Assistant(id, page)) })
-                DropdownMenuItem({ Text("Edit pages") }, { menu = false; app.go(Route.Pages(id)) })
-                DropdownMenuItem({ Text("Document tools") }, { menu = false; app.go(Route.Tools(id)) })
-                DropdownMenuItem({ Text("Save or export") }, { menu = false; saving = "choose" })
-                DropdownMenuItem({ Text("Document details") }, { menu = false; app.go(Route.Details(id)) })
+                DropdownMenuItem({ Text(t("Recognize text (OCR)")) }, { menu = false; app.go(Route.Ocr(id)) })
+                DropdownMenuItem({ Text(t("Study assistant")) }, { menu = false; app.go(Route.Assistant(id, page)) })
+                DropdownMenuItem({ Text(t("Manage pages")) }, { menu = false; app.go(Route.Pages(id)) })
+                DropdownMenuItem({ Text(t("More PDF tools")) }, { menu = false; app.go(Route.Tools(id)) })
+                DropdownMenuItem({ Text(t("Save or export")) }, { menu = false; saving = "choose" })
+                DropdownMenuItem({ Text(t("Properties")) }, { menu = false; app.go(Route.Details(id)) })
             }
         }
     }
@@ -343,41 +343,34 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
         val wide = maxWidth >= 840.dp && !compact
         Column {
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (controls && !compact) {
-                Row(Modifier.background(MaterialTheme.colorScheme.surface), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(app::back) { Icon(Icons.back, "Back") }
-                    Icon(Icons.file, null, Modifier.padding(end = 10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(doc.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Muted("Page ${page + 1} of ${pdf.pages}")
-                    }
-                    IconButton(::turnScreen) { Icon(Icons.rotate, "Rotate screen") }
-                    IconButton({ controls = false }) { Icon(Icons.fullScreen, "Full screen") }
-                    More()
-                }
-                HorizontalDivider()
-                if (!editing) {
-                    ToolRow(true, Modifier.background(MaterialTheme.colorScheme.surface))
-                    HorizontalDivider()
-                }
-            } else if (controls && !editing) {
-                Row(Modifier.background(MaterialTheme.colorScheme.surface), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(app::back) { Icon(Icons.back, "Back") }
-                    ToolRow(false, Modifier.weight(1f))
-                    IconButton(::turnScreen) { Icon(Icons.rotate, "Rotate screen") }
-                    IconButton({ controls = false }) { Icon(Icons.fullScreen, "Full screen") }
-                    More()
-                }
-                HorizontalDivider()
-            } else if (!controls && !compact) Muted(
-                "${doc.name}, ${page + 1} / ${pdf.pages}",
-                Modifier.align(Alignment.CenterHorizontally).padding(10.dp)
-            )
-            if (style.tool == Tool.Stamp || style.tool == Tool.Measure) Muted(
-                if (style.tool == Tool.Stamp) "Tap to place ${style.stamp}. Tap the stamp tool again to choose another."
-                else "Drag between two points to measure on the page.",
-                Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-            )
+            if (working) Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(::closeEditing) { Icon(Icons.close, "Close") }
+                Text(
+                    t(if (annotating) "Annotate" else if (editing) "Edit text" else "Edit image"), Modifier.weight(1f),
+                    fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1
+                )
+                if (!editing) UndoButtons()
+                IconButton(::turnScreen) { Icon(Icons.rotate, "Rotate screen") }
+                More()
+            } else if (controls) Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                RoundButton(Icons.back, "Back", app::back)
+                Text(
+                    doc.fileName, Modifier.weight(1f).padding(horizontal = 8.dp), fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                RoundButton(Icons.search, "Search") { app.go(Route.Search(id)) }
+                IconButton({ controls = false }) { Icon(Icons.fullScreen, "Full screen") }
+                More()
+            }
+            val hint = when (style.tool) {
+                Tool.Stamp -> "Tap to place ${style.stamp}. Tap the stamp tool again to choose another."
+                Tool.Measure -> "Drag between two points to measure on the page."
+                Tool.Comment -> "Drag over words to comment on them."
+                Tool.Arrow -> "Drag from the start to the point of the arrow."
+                Tool.Image -> "Tap a picture to choose it. Drag to move it, or drag its corner to resize."
+                else -> ""
+            }
+            if (hint.isNotEmpty()) Muted(hint, Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
             selection?.let { s ->
                 Row(
                     Modifier.fillMaxWidth().padding(8.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF111827))
@@ -421,8 +414,8 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                     val view: @Composable (Int) -> Unit = { i ->
                         PageView(
                             app, pdf, file, words, history, id, i, px, tint, marks.filter { it.page == i }, style,
-                            selection?.takeIf { it.page == i }, edit, placing,
-                            { selection = it }, { draft = it }, { pick(it) }
+                            selection?.takeIf { it.page == i }, edit, placing, picture,
+                            { selection = it }, { draft = it }, { pick(it) }, { picture = it }
                         )
                     }
                     Box(Modifier.fillMaxSize().horizontalScroll(sideways, enabled = free)) {
@@ -438,7 +431,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                         }
                     }
                 }
-                if (wide && controls && !editing) NotesPanel(app, id, page)
+                if (wide && controls && !working) NotesPanel(app, id, page)
             }
             if (editing) EditBar(
                 edit, placing, history.canUndo, history.canRedo, ::undo, ::redo,
@@ -455,62 +448,105 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                     edit = null
                 },
                 onCancel = { edit = null },
-                onClose = ::closeEditing
-            ) else if (controls) {
+                onClose = ::closeEditing,
+                onFind = { finding = true }
+            ) else if (imaging) ImageBar(app, pdf, history, id, page, marks.firstOrNull { it.id == picture }) { picture = it }
+            else if (annotating) Column(Modifier.background(MaterialTheme.colorScheme.surface)) {
                 HorizontalDivider()
-                Column(Modifier.background(MaterialTheme.colorScheme.surface)) {
-                    @Composable
-                    fun Pages() {
+                @Composable
+                fun Item(item: Tool, modifier: Modifier) {
+                    val on = style.tool == item
+                    val color = if (on) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface
+                    Column(
+                        modifier.clip(RoundedCornerShape(12.dp))
+                            .background(if (on) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                            .clickable { choose(item) }.padding(vertical = 6.dp, horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(item.icon, item.label, tint = color)
+                        Text(t(item.label), fontSize = 11.sp, color = color, maxLines = 1)
+                    }
+                }
+                if (compact) Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    annotations.forEach { Item(it, Modifier.widthIn(min = 64.dp)) }
+                } else annotations.chunked(5).forEach { row ->
+                    Row(Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) {
+                        row.forEach { Item(it, Modifier.weight(1f)) }
+                        repeat(5 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            } else {
+                Panel(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                         IconButton({ show(page - 1) }, enabled = page > 0) { Icon(Icons.back, "Previous page") }
-                        Surface(
-                            Modifier.clickable { jumping = true }, shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                        ) { Text("${page + 1}", Modifier.padding(horizontal = 18.dp, vertical = 6.dp), fontWeight = FontWeight.SemiBold) }
-                        Muted(" / ${pdf.pages}")
                         IconButton({ show(page + 1) }, enabled = page < pdf.pages - 1) { Icon(Icons.next, "Next page") }
-                    }
-                    @Composable
-                    fun Zoom() {
                         TextButton({ zoom = (zoom - 0.25f).coerceAtLeast(1f) }) { Text("−", fontSize = 22.sp) }
-                        Muted("${(zoom * 100).toInt()}%")
                         TextButton({ zoom = (zoom + 0.25f).coerceAtMost(4f) }) { Text("+", fontSize = 22.sp) }
-                    }
-                    @Composable
-                    fun Views() {
+                        IconButton({ choosingTool = true }) { Icon(Icons.pen, "Edit tools") }
+                        TextButton({ jumping = true }) { Text("${page + 1} / ${pdf.pages}", fontWeight = FontWeight.Bold) }
                         IconButton({ sheet = "navigate" }) { Icon(Icons.pages, "Contents and pages") }
                         IconButton({ setContinuous(!continuous) }) { Icon(if (continuous) Icons.scroll else Icons.single, "Page layout") }
                         IconButton({ sheet = "reading" }) { Icon(Icons.sliders, "Reading settings") }
-                    }
-                    if (compact) Row(verticalAlignment = Alignment.CenterVertically) {
-                        Pages()
-                        Spacer(Modifier.weight(1f))
-                        Zoom()
-                        Views()
-                    } else {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Pages()
-                            Spacer(Modifier.weight(1f))
-                            Views()
+                        if (!controls) {
+                            IconButton(::turnScreen) { Icon(Icons.rotate, "Rotate screen") }
+                            TextButton({ controls = true }) { Text(t("Exit"), fontWeight = FontWeight.Bold) }
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) { Zoom() }
                     }
                 }
-                if (selection == null && !compact) BottomBar(app)
-            } else Column(Modifier.background(MaterialTheme.colorScheme.surface)) {
-                // full screen keeps every editing tool; they can be hidden for plain reading
-                if (showTools && !compact) ToolRow(true, Modifier.fillMaxWidth())
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), Arrangement.Center, Alignment.CenterVertically) {
-                    IconButton({ show(page - 1) }, enabled = page > 0) { Icon(Icons.back, "Previous page") }
-                    if (showTools && compact) ToolRow(false, Modifier.weight(1f))
-                    TextButton({
-                        showTools = !showTools
-                        if (!showTools) style.tool = Tool.Select
-                    }) { Text(if (showTools) "Hide tools" else "Edit tools", fontWeight = FontWeight.Bold) }
-                    IconButton(::turnScreen) { Icon(Icons.rotate, "Rotate screen") }
-                    TextButton({ controls = true }) { Text("Exit", fontWeight = FontWeight.Bold) }
-                    More()
-                    IconButton({ show(page + 1) }, enabled = page < pdf.pages - 1) { Icon(Icons.next, "Next page") }
+                if (controls && selection == null && !compact && !wide) BottomBar(app)
+            }
+        }
+    }
+
+    if (choosingTool) ModalBottomSheet({ choosingTool = false }) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Heading("Edit Tools")
+            val items = listOf<Triple<String, ImageVector, () -> Unit>>(
+                Triple("Annotate", Icons.pen, { annotating = true; style.tool = Tool.Highlight }),
+                Triple("Text", Icons.text, { style.tool = Tool.EditText }),
+                Triple("Image", Icons.image, { style.tool = Tool.Image }),
+                Triple("Undo", Icons.undo, { undo() }),
+                Triple("Signature", Icons.edit, { app.go(Route.Sign(id, page)) }),
+                Triple("Pages", Icons.pages, { app.go(Route.Pages(id)) }),
+                Triple("Save", Icons.file, { saving = "choose" }),
+                Triple("More", Icons.more, { app.go(Route.Tools(id)) })
+            )
+            items.chunked(4).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    row.forEach { (label, icon, action) ->
+                        Surface(
+                            Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable {
+                                choosingTool = false
+                                selection = null
+                                edit = null
+                                annotating = false
+                                style.tool = Tool.Select
+                                action()
+                            },
+                            shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Column(Modifier.padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(icon, null)
+                                Text(t(label), fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                    }
                 }
+            }
+        }
+    }
+    if (finding) Ask("Find and replace", listOf("Find", "Replace with"), onDismiss = { finding = false }) { (find, with) ->
+        if (find.isNotEmpty() && !busy) {
+            busy = true
+            edit = null
+            scope.launch {
+                val result = withContext(Dispatchers.IO) { runCatching { replaceAllText(context, app, doc, history, find, with) } }
+                busy = false
+                result.onSuccess {
+                    if (it > 0) attempt++
+                    toast(context, if (it == 0) "Not found in the PDF's text" else "Changed $it lines")
+                }.onFailure { toast(context, "Could not replace: ${it.message}") }
+                app.changed()
             }
         }
     }
@@ -634,8 +670,8 @@ private fun select(page: Int, words: List<Word>, from: Offset, to: Offset): Sele
 @Composable
 private fun PageView(
     app: AppState, pdf: Pdf, file: File, words: PageWords, history: History, doc: Long, index: Int, px: Int,
-    tint: String, marks: List<Mark>, style: Style, selection: Selection?, edit: LineEdit?, placing: Boolean,
-    onSelect: (Selection?) -> Unit, onNote: (Draft) -> Unit, onEdit: (LineEdit) -> Unit
+    tint: String, marks: List<Mark>, style: Style, selection: Selection?, edit: LineEdit?, placing: Boolean, picture: Long?,
+    onSelect: (Selection?) -> Unit, onNote: (Draft) -> Unit, onEdit: (LineEdit) -> Unit, onPicture: (Long?) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -657,6 +693,10 @@ private fun PageView(
     val adding by rememberUpdatedState(placing)
     val pick by rememberUpdatedState(onEdit)
     val measurer = rememberTextMeasurer()
+    val chosenPicture by rememberUpdatedState(picture)
+    val choosePicture by rememberUpdatedState(onPicture)
+    var stretching by remember { mutableStateOf(false) }
+    var commenting by remember { mutableStateOf<Pair<List<Pair<Float, Float>>, String>?>(null) }
     val patches = remember(marks, ratio) {
         marks.filter { it.type == "replace" }.mapNotNull { m -> patchBitmap(m, ratio)?.let { m to it.asImageBitmap() } }
     }
@@ -686,6 +726,14 @@ private fun PageView(
         app.changed()
     }
 
+    /** A mark as it looks while it is dragged, in fractions of the page. */
+    fun dragged(m: Mark, dx: Float, dy: Float): Mark {
+        if (!stretching || m.type != "image" || m.points.size < 2) return m.copy(points = m.points.map { it.first + dx to it.second + dy })
+        val (a, b) = m.points[0] to m.points[1]
+        val grow = ((b.first - a.first + dx) / (b.first - a.first)).coerceIn(0.2f, 5f)
+        return m.copy(points = listOf(a, a.first + (b.first - a.first) * grow to a.second + (b.second - a.second) * grow))
+    }
+
     Box(
         Modifier.padding(horizontal = 10.dp, vertical = 4.dp).fillMaxWidth().aspectRatio(1f / ratio)
             .shadow(3.dp).background(Color.White)
@@ -706,6 +754,7 @@ private fun PageView(
                             Tool.Text -> typing = Offset(x, y)
                             Tool.Note -> onNote(Draft(index, x, y, null))
                             Tool.Select -> opened = hit
+                            Tool.Image -> choosePicture(marks.lastOrNull { it.type == "image" && touches(it, x, y) }?.id)
                             Tool.Stamp -> {
                                 val label = style.stamp
                                 val w = label.length * 0.024f + 0.03f
@@ -749,7 +798,7 @@ private fun PageView(
                     )
                 }
                 .pointerInput(tool, words, marks) {
-                    if (tool in listOf(Tool.Select, Tool.Eraser, Tool.Text, Tool.Note, Tool.Stamp)) return@pointerInput
+                    if (tool in listOf(Tool.Select, Tool.Eraser, Tool.Text, Tool.Note, Tool.Stamp, Tool.Image)) return@pointerInput
                     fun part(at: Offset) = (at.x / size.width).coerceIn(0f, 1f) to (at.y / size.height).coerceIn(0f, 1f)
                     fun read(a: Pair<Float, Float>, b: Pair<Float, Float>, then: (String) -> Unit) = scope.launch {
                         val text = withContext(Dispatchers.IO) {
@@ -770,6 +819,7 @@ private fun PageView(
                                 val hit = marks.lastOrNull { (it.type == "text" || it.type == "stamp") && touches(it, p.first, p.second) }
                                 if (hit != null) {
                                     began = at
+                                    stretching = false
                                     moving = hit to Offset.Zero
                                     return@detectDragGestures
                                 }
@@ -811,6 +861,8 @@ private fun PageView(
                                 Tool.Pen -> add("pen", pen, pts, thick)
                                 Tool.Marker -> add("pen", (style.lineColor and 0x00FFFFFF) or (0x66 shl 24), pts, thick * 4)
                                 Tool.Shape -> add("shape", pen, rect, thick)
+                                Tool.Arrow -> add("arrow", pen, listOf(a, b), thick)
+                                Tool.Comment -> read(rect[0], rect[1]) { commenting = rect to it }
                                 Tool.Measure -> {
                                     // page sizes are in points, 72 to an inch
                                     val wide = pdf.width(index)
@@ -841,6 +893,35 @@ private fun PageView(
                         else line = line + change.position
                     }
                 }
+                .pointerInput(tool, marks) {
+                    if (tool != Tool.Image) return@pointerInput
+                    detectDragGestures(
+                        onDragStart = { at ->
+                            val own = marks.firstOrNull { it.id == chosenPicture && it.type == "image" }
+                            val corner = own?.points?.getOrNull(1)
+                            stretching = corner != null &&
+                                (Offset(corner.first * size.width, corner.second * size.height) - at).getDistance() < 32.dp.toPx()
+                            val hit = if (stretching) own
+                            else marks.lastOrNull { it.type == "image" && touches(it, at.x / size.width, at.y / size.height) }
+                            if (hit != null) {
+                                began = at
+                                moving = hit to Offset.Zero
+                                choosePicture(hit.id)
+                            }
+                        },
+                        onDragCancel = { moving = null },
+                        onDragEnd = {
+                            moving?.let { (m, by) ->
+                                moving = null
+                                choosePicture(history.swap(app.db, m, dragged(m, by.x / size.width, by.y / size.height)))
+                                app.changed()
+                            }
+                        }
+                    ) { change, _ ->
+                        change.consume()
+                        moving = moving?.let { it.first to (change.position - began) }
+                    }
+                }
         ) {
             patches.forEach { (m, picture) ->
                 val (a, b) = bounds(m) ?: return@forEach
@@ -853,9 +934,20 @@ private fun PageView(
             marks.filter { it.type != "replace" }.forEach { m ->
                 val held = moving
                 if (held == null || held.first.id != m.id) drawMark(m, measurer)
-                else drawMark(m.copy(points = m.points.map {
-                    it.first + held.second.x / size.width to it.second + held.second.y / size.height
-                }), measurer)
+                else drawMark(dragged(m, held.second.x / size.width, held.second.y / size.height), measurer)
+            }
+            if (tool == Tool.Image) marks.firstOrNull { it.id == picture && it.points.size > 1 }?.let { m ->
+                val held = moving
+                val shown = if (held != null && held.first.id == m.id) dragged(m, held.second.x / size.width, held.second.y / size.height) else m
+                val a = Offset(shown.points[0].first * size.width, shown.points[0].second * size.height)
+                val b = Offset(shown.points[1].first * size.width, shown.points[1].second * size.height)
+                drawRect(
+                    Color(0xFF00838F), a, Size(b.x - a.x, b.y - a.y),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        2.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f))
+                    )
+                )
+                drawCircle(Color(0xFF00838F), 8.dp.toPx(), b)
             }
             preview?.let { (m, picture) ->
                 val (a, b) = bounds(m) ?: return@let
@@ -905,6 +997,9 @@ private fun PageView(
                     line, Color(if (tool == Tool.Pen) style.penColor else style.lineColor).copy(alpha = if (tool == Tool.Pen) style.opacity else 0.4f),
                     size.width * style.width / 600f * (if (tool == Tool.Marker) 4 else 1)
                 )
+                else if (tool == Tool.Arrow || tool == Tool.Measure) drawLine(
+                    Color(style.penColor), line.first(), line.last(), 2.dp.toPx()
+                )
                 else {
                     val a = line.first()
                     val b = line.last()
@@ -914,6 +1009,14 @@ private fun PageView(
         }
     }
 
+    commenting?.let { (rect, words) ->
+        Ask("Comment", listOf("Comment"), onDismiss = { commenting = null }) {
+            if (it[0].isNotEmpty()) {
+                history.add(app.db, Mark(0, doc, index, "highlight", style.lineColor, 0f, rect, words, it[0]))
+                app.changed()
+            }
+        }
+    }
     typing?.let { at ->
         Ask("Add text", listOf("Text"), onDismiss = { typing = null }) {
             if (it[0].isNotEmpty()) add("text", style.penColor, listOf(at.x to at.y), text = it[0])
@@ -938,7 +1041,7 @@ private fun PageView(
 
 @Composable
 private fun StyleSheet(app: AppState, style: Style, done: () -> Unit) {
-    val pen = style.tool == Tool.Pen || style.tool == Tool.Shape || style.tool == Tool.Text
+    val pen = style.tool == Tool.Pen || style.tool == Tool.Shape || style.tool == Tool.Text || style.tool == Tool.Arrow
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("${style.tool.label} settings", fontSize = 20.sp, fontWeight = FontWeight.Bold)
         if (style.tool == Tool.Stamp) {
@@ -959,7 +1062,7 @@ private fun StyleSheet(app: AppState, style: Style, done: () -> Unit) {
                 })
             }
         }
-        if (style.tool == Tool.Pen || style.tool == Tool.Shape || style.tool == Tool.Marker) {
+        if (style.tool == Tool.Pen || style.tool == Tool.Shape || style.tool == Tool.Marker || style.tool == Tool.Arrow) {
             Text("Brush size: ${style.width.toInt()} pt")
             Slider(style.width, { style.width = it }, valueRange = 1f..10f)
         }

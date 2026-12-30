@@ -48,7 +48,7 @@ object Sync {
         try {
             val started = System.currentTimeMillis()
             // the same PDF gets the same id on every phone
-            db.docs().filter { db.uid("docs", it.id).isEmpty() }.forEach {
+            db.docs().filter { it.kind == Kind.Pdf && db.uid("docs", it.id).isEmpty() }.forEach {
                 val file = File(pdfDir(context), it.file)
                 if (file.exists()) db.setDocUid(it.id, hash(file))
             }
@@ -151,7 +151,7 @@ object Sync {
             out.put(db.uid(table, id), record.put("t", db.updated(table, id)))
         }
         when (kind) {
-            "highlights" -> db.marks().forEach { m ->
+            "highlights" -> db.marks().filter { it.type != "image" }.forEach { m ->
                 val doc = docUid(db, m.doc)
                 if (doc.isNotEmpty()) add(
                     "marks", m.id, JSONObject().put("doc", doc).put("page", m.page).put("type", m.type)

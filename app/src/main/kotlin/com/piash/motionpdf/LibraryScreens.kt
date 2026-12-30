@@ -6,18 +6,28 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
@@ -43,217 +53,358 @@ fun date(time: Long): String {
 
 fun mb(bytes: Long) = if (bytes < 1_000_000) "${bytes / 1000} KB" else "${bytes / 1_000_000} MB"
 
-private fun details(d: Doc) = "${d.pages} pages, ${mb(d.size)}, ${date(maxOf(d.opened, d.added))}"
+private fun recent(d: Doc) = maxOf(d.opened, d.added)
+
+/** On a tablet a tap shows the file beside the list; on a phone it opens it. */
+fun openDoc(app: AppState, d: Doc) {
+    if (app.wide) app.selected = d.id else app.go(Route.Reader(d.id))
+}
+
+@Composable
+fun DocRow(app: AppState, d: Doc, onMenu: (() -> Unit)? = null, picked: Boolean? = null, onClick: (() -> Unit)? = null) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .combinedClickable(onClick = { if (onClick != null) onClick() else openDoc(app, d) }, onLongClick = onMenu)
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (picked != null) Checkbox(picked, { onClick?.invoke() })
+        FileIcon(d.kind)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(d.fileName, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Muted("${day(recent(d))}  ·  ${size(d.size)}")
+        }
+        if (onMenu != null && picked == null) IconButton(onMenu) { Icon(Icons.more, t("More")) }
+    }
+}
+
+@Composable
+private fun DocList(app: AppState, docs: List<Doc>, empty: String, onMenu: (Doc) -> Unit) {
+    Panel {
+        if (docs.isEmpty()) Text(t(empty), Modifier.padding(vertical = 18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        docs.forEachIndexed { i, d ->
+            if (i > 0) HorizontalDivider()
+            DocRow(app, d, { onMenu(d) })
+        }
+    }
+}
+
+/** The file picker used by every "add" button. */
+@Composable
+fun rememberImport(app: AppState, folder: String = "", open: Boolean = false, types: Array<String> = openable): () -> Unit {
+    val context = LocalContext.current
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) app.activity.lifecycleScope.launch {
+            withContext(Dispatchers.IO) { runCatching { importFile(context, app.db, uri, "", folder) } }
+                .onSuccess {
+                    app.changed()
+                    if (open) app.go(Route.Reader(it)) else toast(context, "File added")
+                }
+                .onFailure { toast(context, "That file could not be added. It may be damaged or password protected") }
+        }
+    }
+    return { picker.launch(types) }
+}
+
+@Composable
+private fun PickDoc(app: AppState, title: String, onDismiss: () -> Unit, onPick: (Doc) -> Unit) {
+    val docs = remember { app.db.docs().filter { it.kind == Kind.Pdf } }
+    val add = rememberImport(app, types = arrayOf("application/pdf"))
+    AlertDialog(
+        onDismissRequest = onDismiss, title = { Text(t(title)) }, confirmButton = { TextButton({ onDismiss(); add() }) { Text(t("Add file")) } },
+        dismissButton = { TextButton(onDismiss) { Text(t("Cancel")) } },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (docs.isEmpty()) Text(t("Add a PDF first."))
+                docs.forEach { d -> DocRow(app, d) { onDismiss(); onPick(d) } }
+            }
+        }
+    )
+}
+
+@Composable
+private fun TypeTile(kind: Kind, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Surface(
+        modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick), shape = RoundedCornerShape(16.dp),
+        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface
+    ) {
+        Column(Modifier.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            FileIcon(kind, 30.dp)
+            Spacer(Modifier.height(6.dp))
+            Text(t(kind.label), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun Action(icon: ImageVector, label: String, modifier: Modifier, onClick: () -> Unit) {
+    Surface(
+        modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick), shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Column(Modifier.padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(6.dp))
+            Text(t(label), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
+        }
+    }
+}
 
 @Composable
 fun HomeScreen(app: AppState) {
     val docs = remember(app.version) { app.db.docs() }
-    val goal = app.prefs.getInt("goal", 60)
-    val minutes = app.db.minutes(app.db.today())
+    var filter by remember { mutableStateOf(Kind.All) }
+    var held by remember { mutableStateOf<Doc?>(null) }
+    var picking by remember { mutableStateOf("") }
+    val add = rememberImport(app)
+    val open = rememberImport(app, open = true)
     val hour = LocalTime.now().hour
     val greeting = if (hour < 12) "Good morning" else if (hour < 17) "Good afternoon" else "Good evening"
-    var held by remember { mutableStateOf<Doc?>(null) }
-    val listed = docs.filter { onHomeList(app, it) }
-    Screen(greeting, actions = {
-        Secondary("Search") { app.go(Route.Search()) }
-        IconButton({ app.go(Route.Settings) }) { Icon(Icons.sliders, "App settings") }
-    }) {
-        val last = listed.filter { it.opened > 0 }.maxByOrNull { it.opened }
-        if (last != null) {
-            Heading("Continue reading")
-            Box8 {
-                BookRow(
-                    cover(last.id), last.name, "Page ${last.lastPage + 1} of ${last.pages}", last.progress,
-                    onLongClick = { held = last }
-                ) { app.go(Route.Reader(last.id)) }
-                Primary("Continue reading", Modifier.fillMaxWidth()) { app.go(Route.Reader(last.id)) }
+    val saved = app.prefs.getString("name", "").orEmpty()
+    val name = if (saved.isBlank() || saved == "Student name") t("Reader") else saved.substringBefore(' ')
+    val dark = MaterialTheme.colorScheme.background.red < 0.5f
+    val shown = docs.filter { onHomeList(app, it) && (filter == Kind.All || it.kind == filter) }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), Arrangement.spacedBy(14.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(t(greeting), fontSize = 16.sp)
+                Text(name, fontSize = 28.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            RoundButton(Icons.plus, "Add file", add)
+            Spacer(Modifier.width(8.dp))
+            RoundButton(Icons.sun, "Theme") {
+                val next = if (dark) "Light" else "Dark"
+                app.theme = next
+                app.prefs.edit().putString("theme", next).apply()
+            }
+        }
+        Surface(Modifier.fillMaxWidth().clip(CircleShape).clickable { app.go(Route.Find) }, shape = CircleShape, color = MaterialTheme.colorScheme.surface) {
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.search, null)
+                Spacer(Modifier.width(10.dp))
+                Muted(t("Search your documents..."))
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Highlights" to Route.Highlights, "Bookmarks" to Route.Bookmarks, "Flashcards" to Route.Flashcards)
-                .forEach { (label, route) -> Secondary(label, Modifier.weight(1f)) { app.go(route) } }
-        }
-        // a simple suggestion from the person's own reading, only if they ask for it
-        val almost = docs.filter { it.id != last?.id && it.progress > 0f && it.progress < 1f }.maxByOrNull { it.progress }
-        if (app.prefs.getBoolean("recommend", false) && almost != null) Box8(onClick = { app.go(Route.Reader(almost.id)) }) {
-            Muted("Suggested for you")
-            Text("Finish ${almost.name}, ${(almost.progress * 100).toInt()}% read")
-        }
-        Heading("Today")
-        Muted("$minutes of $goal minutes, ${app.db.pagesSince(app.db.today())} pages read")
-        Bar(minutes.toFloat() / goal)
-        if (docs.isEmpty()) Empty("No PDFs yet", "Add your first textbook to start reading.", "Add PDF") { app.tab(Route.Library) }
-        else {
-            Heading("Recent documents")
-            listed.filter { it.id != last?.id }.take(4).forEach { d ->
-                BookRow(
-                    cover(d.id), d.name, if (d.opened == 0L) "Not opened yet" else "Opened ${date(d.opened)}", d.progress,
-                    onLongClick = { held = d }
-                ) {
-                    app.go(Route.Reader(d.id))
-                }
+            listOf(Kind.All, Kind.Pdf, Kind.Word, Kind.Excel, Kind.Ppt).forEach { k ->
+                TypeTile(k, filter == k, Modifier.weight(1f)) { filter = k }
             }
         }
+        Surface(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).clickable { app.go(Route.Recent) }, shape = RoundedCornerShape(22.dp), color = brand()) {
+            Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(t("Recently Added"), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(t("View your latest files in one place"), color = Color.White.copy(alpha = 0.8f), fontSize = 13.sp)
+                }
+                Icon(Icons.next, null, tint = Color.White)
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { Heading("All Documents") }
+            TextButton({ app.tab(Route.Library) }) { Text(t("See all")) }
+        }
+        if (docs.isEmpty()) Panel {
+            Empty("No documents yet", "Add a PDF, Word, Excel, PowerPoint or picture file.", "Add file", add)
+        } else DocList(app, shown.take(6), "Nothing of this type yet") { held = it }
+
+        Heading("Quick actions")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Action(Icons.file, "Open PDF", Modifier.weight(1f), open)
+            Action(Icons.edit, "Edit PDF", Modifier.weight(1f)) { picking = "edit" }
+            Action(Icons.scan, "Scan", Modifier.weight(1f)) { app.go(Route.Scan) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Action(Icons.rotate, "Convert", Modifier.weight(1f)) { app.go(Route.Convert()) }
+            Action(Icons.pages, "Merge", Modifier.weight(1f)) { app.go(Route.Merge) }
+            Action(Icons.scroll, "Compress", Modifier.weight(1f)) { picking = "compress" }
+        }
+        Heading("Categories")
+        Panel {
+            listOf(Kind.Pdf to "PDF files", Kind.Word to "Word documents", Kind.Excel to "Excel files", Kind.Ppt to "PowerPoint", Kind.Image to "Images")
+                .forEach { (kind, label) ->
+                    Setting(label, "${docs.count { it.kind == kind }}") { app.go(Route.Recent(kind.name)) }
+                }
+            Setting("Recently edited", "${docs.count { it.opened > 0 }}") { app.go(Route.Recent("Edited")) }
+            Setting("Favorites", "${docs.count { it.favorite }}") { app.tab(Route.Favorites) }
+        }
+        Heading("Storage")
+        Panel {
+            Setting("Documents", "${docs.size}  ·  ${size(docs.sumOf { it.size })}") { app.tab(Route.Library) }
+            Setting("Recent activity", date(docs.maxOfOrNull { recent(it) } ?: 0L).replaceFirstChar { it.uppercase() }) { app.go(Route.Recent()) }
+        }
+        Spacer(Modifier.height(8.dp))
     }
     held?.let { FileMenu(app, it, onHome = true) { held = null } }
-}
-
-/** Grey shapes shown while the library loads. */
-@Composable
-private fun Skeleton() {
-    val grey = MaterialTheme.colorScheme.surfaceVariant
-    Box(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(4.dp)).background(grey))
-    repeat(6) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.size(40.dp, 54.dp).clip(RoundedCornerShape(4.dp)).background(grey))
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
-                Box(Modifier.fillMaxWidth(0.75f).height(12.dp).clip(RoundedCornerShape(4.dp)).background(grey))
-                Box(Modifier.fillMaxWidth(0.45f).height(10.dp).clip(RoundedCornerShape(4.dp)).background(grey))
-            }
+    if (picking.isNotEmpty()) {
+        val what = picking
+        PickDoc(app, "Choose a PDF", { picking = "" }) {
+            app.go(if (what == "edit") Route.Reader(it.id) else Route.Tools(it.id))
         }
     }
 }
 
+/** The Files tab: folders, sorting, grid view and selecting several files. */
 @Composable
 fun LibraryScreen(app: AppState) {
-    var query by remember { mutableStateOf("") }
-    var filter by remember { mutableStateOf("All") }
-    var sort by remember { mutableStateOf(app.prefs.getString("sort", "Recent")!!) }
-    var grid by remember { mutableStateOf(app.prefs.getBoolean("grid", false)) }
-    var adding by remember { mutableStateOf(false) }
-    var sorting by remember { mutableStateOf(false) }
-    var loaded by remember { mutableStateOf<List<Doc>?>(null) }
-    var held by remember { mutableStateOf<Doc?>(null) }
-    LaunchedEffect(app.version) { loaded = withContext(Dispatchers.IO) { app.db.docs() } }
-    val docs = loaded
-    var shown = docs.orEmpty().filter { it.name.contains(query, true) || it.subject.contains(query, true) }
-    if (filter == "Favorites") shown = shown.filter { it.favorite }
-    shown = when (sort) {
-        "Name" -> shown.sortedBy { it.name.lowercase() }
-        "Size" -> shown.sortedByDescending { it.size }
-        else -> shown
-    }
-
-    Screen("Library", scroll = docs?.isEmpty() != true, actions = {
-        if (!docs.isNullOrEmpty()) {
-            Secondary(if (grid) "List view" else "Grid view") { grid = !grid; app.prefs.edit().putBoolean("grid", grid).apply() }
-            Primary("Add PDF") { adding = true }
-        }
-    }) {
-        when {
-            docs == null -> Skeleton()
-            docs.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) {
-                Empty("No PDFs yet", "Add your first textbook to start reading.", "Add PDF") { adding = true }
-            }
-            else -> {
-                Field(query, "Search your PDFs", { query = it })
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("All", "Favorites").forEach { if (filter == it) Primary(it) { filter = it } else Secondary(it) { filter = it } }
-                    Secondary("Folders") { app.go(Route.Folders) }
-                    Secondary("Sort: ${sort.lowercase()}") { sorting = true }
-                }
-                if (grid) shown.chunked(2).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        row.forEach { d ->
-                            Column(Modifier.weight(1f).combinedClickable(onClick = { app.go(Route.Details(d.id)) }, onLongClick = { held = d }), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Box(Modifier.fillMaxWidth().aspectRatio(0.75f).clip(RoundedCornerShape(8.dp)).background(cover(d.id)))
-                                Text(d.name, maxLines = 2, fontWeight = FontWeight.SemiBold)
-                                Bar(d.progress)
-                            }
-                        }
-                        if (row.size == 1) Spacer(Modifier.weight(1f))
-                    }
-                } else shown.forEach { d ->
-                    BookRow(cover(d.id), d.name, details(d), d.progress, onLongClick = { held = d }) { app.go(Route.Details(d.id)) }
-                }
-                Muted("Press and hold a file for more options.")
-            }
-        }
-    }
-    if (sorting) Choose("Sort by", listOf("Recent", "Name", "Size"), { sorting = false }) {
-        sort = it
-        app.prefs.edit().putString("sort", it).apply()
-    }
-    if (adding) ImportSheet(app) { adding = false }
-    held?.let { FileMenu(app, it, onHome = false) { held = null } }
-}
-
-@Composable
-private fun ImportSheet(app: AppState, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    var subject by remember { mutableStateOf("") }
-    var folder by remember { mutableStateOf("") }
-    var picking by remember { mutableStateOf(false) }
-    var naming by remember { mutableStateOf(false) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            runCatching { importPdf(context, app.db, uri, subject, folder) }
-                .onSuccess { app.changed() }
-                .onFailure { toast(context, "This PDF could not be imported. It may be damaged or password protected") }
-            onDismiss()
-        }
-    }
-    ModalBottomSheet(onDismiss) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Import PDF", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Primary("Choose from device", Modifier.fillMaxWidth()) { picker.launch(arrayOf("application/pdf")) }
-            // the system file picker lists Drive and other cloud apps
-            Secondary("Choose from cloud storage", Modifier.fillMaxWidth()) { picker.launch(arrayOf("application/pdf")) }
-            Setting("Subject", subject.ifEmpty { "None" }) { naming = true }
-            Setting("Folder", folder.ifEmpty { "None" }) { picking = true }
-            Secondary("Cancel", Modifier.fillMaxWidth(), onDismiss)
-        }
-    }
-    if (naming) Ask("Subject", listOf("Subject"), listOf(subject), { naming = false }) { subject = it[0] }
-    if (picking) Choose("Folder", listOf("None") + app.db.folders(), { picking = false }) { folder = if (it == "None") "" else it }
-}
-
-/** Folders are stored as paths such as "Computing/Programming". */
-@Composable
-fun FoldersScreen(app: AppState) {
     var current by remember { mutableStateOf("") }
+    var sort by remember { mutableStateOf(app.prefs.getString("sort", "Date")!!) }
+    var grid by remember { mutableStateOf(app.prefs.getBoolean("grid", false)) }
+    var selecting by remember { mutableStateOf(false) }
+    var picked by remember { mutableStateOf(setOf<Long>()) }
     var creating by remember { mutableStateOf(false) }
+    var moving by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    var folderHeld by remember { mutableStateOf("") }
     var removing by remember { mutableStateOf("") }
     var held by remember { mutableStateOf<Doc?>(null) }
+    var menu by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
     val docs = remember(app.version) { app.db.docs() }
     val folders = remember(app.version) { app.db.folders() }
+    val add = rememberImport(app, current)
     fun up() { current = current.substringBeforeLast('/', "") }
-    BackHandler(current.isNotEmpty()) { up() }
+    BackHandler(current.isNotEmpty() || selecting) {
+        if (selecting) { selecting = false; picked = emptySet() } else up()
+    }
+    var shown = if (current.isEmpty()) docs else docs.filter { it.folder == current }
+    shown = when (sort) {
+        "Name" -> shown.sortedBy { it.name.lowercase() }
+        "Type" -> shown.sortedBy { it.extension }
+        "Size" -> shown.sortedByDescending { it.size }
+        else -> shown.sortedByDescending { it.added }
+    }
+    val chosen = docs.filter { it.id in picked }
+    fun done() { selecting = false; picked = emptySet() }
 
-    Screen("Folders", onBack = { if (current.isEmpty()) app.back() else up() }) {
-        Muted(("Library/$current").trimEnd('/').replace("/", " / "))
-        Primary("New folder", Modifier.fillMaxWidth()) { creating = true }
-        val children = folders.filter { it.substringBeforeLast('/', "") == current }
-        if (children.isNotEmpty()) Box8 {
-            children.forEach { f ->
-                val count = docs.count { it.folder == f || it.folder.startsWith("$f/") }
-                Column(Modifier.fillMaxWidth().combinedClickable(onClick = { current = f }, onLongClick = { removing = f })) {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 14.dp)) {
-                        Text(f.substringAfterLast('/'), Modifier.weight(1f))
-                        Muted("$count files")
-                    }
-                    HorizontalDivider()
+    Screen(
+        if (current.isEmpty()) "Files" else current.substringAfterLast('/'),
+        onBack = if (current.isEmpty()) null else ::up,
+        actions = {
+            Box {
+                RoundButton(Icons.more, "More") { menu = true }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem({ Text(t("Add file")) }, { menu = false; add() })
+                    DropdownMenuItem({ Text(t("Recent")) }, { menu = false; app.go(Route.Recent()) })
+                    DropdownMenuItem({ Text(t("Search")) }, { menu = false; app.go(Route.Find) })
                 }
             }
         }
-        val inside = docs.filter { it.folder == current && current.isNotEmpty() }
-        if (current.isNotEmpty()) {
-            Heading("Files here")
-            if (inside.isEmpty()) Muted("No files. Use Move on a document to put it here.")
-            inside.forEach { d ->
-                BookRow(cover(d.id), d.name, "${d.pages} pages, ${mb(d.size)}", d.progress, onLongClick = { held = d }) {
-                    app.go(Route.Details(d.id))
+    ) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Name", "Date", "Type", "Size").forEach {
+                val choose = { sort = it; app.prefs.edit().putString("sort", it).apply() }
+                if (sort == it) Primary(it, onClick = choose) else Secondary(it, onClick = choose)
+            }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Secondary("New folder") { creating = true }
+            Secondary(if (grid) "List view" else "Grid view") { grid = !grid; app.prefs.edit().putBoolean("grid", grid).apply() }
+            Secondary(if (selecting) "Cancel" else "Select") { if (selecting) done() else selecting = true }
+        }
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (selecting) Panel {
+            Text("${picked.size} ${t("selected")}", Modifier.padding(vertical = 8.dp), fontWeight = FontWeight.Bold)
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                TextButton({ picked = if (picked.size == shown.size) emptySet() else shown.map { it.id }.toSet() }) { Text(t("All")) }
+                TextButton({ shareDocs(app, context, chosen) }, enabled = chosen.isNotEmpty()) { Text(t("Share")) }
+                TextButton({ moving = true }, enabled = chosen.isNotEmpty()) { Text(t("Move")) }
+                TextButton({ deleting = true }, enabled = chosen.isNotEmpty()) { Text(t("Delete")) }
+                TextButton({
+                    busy = true
+                    app.activity.lifecycleScope.launch {
+                        withContext(Dispatchers.IO) { runCatching { mergeDocs(context, app, chosen) } }
+                            .onSuccess { toast(context, "Merged into $it"); app.changed(); done() }
+                            .onFailure { toast(context, "Could not merge: ${it.message}") }
+                        busy = false
+                    }
+                }, enabled = chosen.size > 1 && chosen.all { it.kind == Kind.Pdf } && !busy) { Text(t("Merge")) }
+            }
+        }
+        val favorite = app.prefs.getStringSet("favFolders", emptySet()).orEmpty()
+        val children = folders.filter { it.substringBeforeLast('/', "") == current }
+        if (children.isNotEmpty()) Panel {
+            children.forEach { f ->
+                val count = docs.count { it.folder == f || it.folder.startsWith("$f/") }
+                Row(
+                    Modifier.fillMaxWidth().combinedClickable(onClick = { current = f }, onLongClick = { folderHeld = f }).padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.folder, null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(14.dp))
+                    Text(f.substringAfterLast('/'), Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                    if (f in favorite) Icon(Icons.star, null, Modifier.padding(end = 8.dp))
+                    Muted("$count ${t("files")}")
                 }
             }
-        } else if (children.isEmpty()) Muted("No folders yet.")
+        }
+        when {
+            shown.isEmpty() -> Panel { Empty("No files here", "Add a file, or use Move on a file to put it here.", "Add file", add) }
+            grid -> shown.chunked(3).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { d ->
+                        val on = d.id in picked
+                        Surface(
+                            Modifier.weight(1f).combinedClickable(
+                                onClick = { if (selecting) picked = if (on) picked - d.id else picked + d.id else openDoc(app, d) },
+                                onLongClick = { held = d }
+                            ),
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (on) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface
+                        ) {
+                            Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                FileIcon(d.kind, 52.dp)
+                                Spacer(Modifier.height(8.dp))
+                                Text(d.fileName, fontSize = 12.sp, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                            }
+                        }
+                    }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+            else -> Panel {
+                shown.forEachIndexed { i, d ->
+                    if (i > 0) HorizontalDivider()
+                    if (selecting) DocRow(app, d, picked = d.id in picked) { picked = if (d.id in picked) picked - d.id else picked + d.id }
+                    else DocRow(app, d, { held = d })
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
     }
     held?.let { FileMenu(app, it, onHome = false) { held = null } }
     if (creating) Ask("New folder", listOf("Name"), onDismiss = { creating = false }) {
         val name = it[0].replace("/", " ").trim()
         if (name.isNotEmpty()) { app.db.addFolder(if (current.isEmpty()) name else "$current/$name"); app.changed() }
     }
+    if (moving) Choose("Move to", listOf("None") + folders, { moving = false }) { to ->
+        chosen.forEach { app.db.update("docs", it.id, "folder" to if (to == "None") "" else to) }
+        app.changed()
+        done()
+    }
+    if (deleting) Confirm(
+        "Remove from storage?", "This deletes the app's copies. The files you imported them from stay on your phone.",
+        "Delete", { deleting = false }
+    ) {
+        chosen.forEach { File(pdfDir(context), it.file).delete(); app.db.deleteDoc(it.id) }
+        app.changed()
+        done()
+    }
+    if (folderHeld.isNotEmpty()) {
+        val path = folderHeld
+        val favorite = app.prefs.getStringSet("favFolders", emptySet()).orEmpty()
+        Choose(path.substringAfterLast('/'), listOf(if (path in favorite) "Remove from favorites" else "Add to favorites", "Delete folder"), { folderHeld = "" }) {
+            if (it == "Delete folder") removing = path
+            else {
+                app.prefs.edit().putStringSet("favFolders", if (path in favorite) favorite - path else favorite + path).apply()
+                app.changed()
+            }
+        }
+    }
     if (removing.isNotEmpty()) Confirm(
-        "Delete folder?", "The folders inside it go too. Your PDFs stay in the library.", "Delete", { removing = "" }
+        "Delete folder?", "The folders inside it go too. Your files stay in Files.", "Delete", { removing = "" }
     ) {
         val path = removing
         docs.filter { it.folder == path || it.folder.startsWith("$path/") }.forEach { app.db.update("docs", it.id, "folder" to "") }
@@ -264,48 +415,131 @@ fun FoldersScreen(app: AppState) {
     }
 }
 
+/** Joins the chosen PDFs, in the order listed, into a new one. */
+fun mergeDocs(context: android.content.Context, app: AppState, docs: List<Doc>): String {
+    val target = File(pdfDir(context), "${java.util.UUID.randomUUID()}.pdf")
+    try {
+        val plan = docs.flatMap { d -> (0 until d.pages).map { PagePlan(File(pdfDir(context), d.file), it) } }
+        buildPdf(plan, target)
+        val name = "${docs.first().name} (merged)"
+        addDocument(app.db, name, target, plan.size)
+        return name
+    } catch (e: Exception) {
+        target.delete()
+        throw e
+    }
+}
+
+@Composable
+fun RecentScreen(app: AppState, only: String) {
+    var chip by remember { mutableStateOf("All") }
+    var held by remember { mutableStateOf<Doc?>(null) }
+    val docs = remember(app.version) { app.db.docs() }
+    val midnight = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+    var shown = docs.sortedByDescending { recent(it) }
+    if (only == "Edited") shown = shown.filter { it.opened > 0 }
+    else if (only.isNotEmpty()) shown = shown.filter { it.kind.name == only }
+    if (chip == "Today") shown = shown.filter { recent(it) >= midnight }
+    if (chip == "This week") shown = shown.filter { recent(it) >= midnight - 6 * 86_400_000L }
+    val title = when (only) { "" -> "Recent"; "Edited" -> "Recently edited"; else -> Kind.valueOf(only).label }
+    Screen(title, onBack = app::back) {
+        Chips(listOf("All", "Today", "This week"), chip) { chip = it }
+        DocList(app, shown, "No files here") { held = it }
+    }
+    held?.let { FileMenu(app, it, onHome = false) { held = null } }
+}
+
+@Composable
+fun FavoritesScreen(app: AppState) {
+    var chip by remember { mutableStateOf("All") }
+    var held by remember { mutableStateOf<Doc?>(null) }
+    val docs = remember(app.version) { app.db.docs().filter { it.favorite } }
+    val folders = remember(app.version) { app.prefs.getStringSet("favFolders", emptySet()).orEmpty().filter { it in app.db.folders() }.sorted() }
+    Screen("Favorites") {
+        Chips(listOf("All", "Documents", "Folders"), chip) { chip = it }
+        if (chip != "Documents" && folders.isNotEmpty()) Panel {
+            folders.forEach { f -> Setting(f.substringAfterLast('/'), "Folder") { app.tab(Route.Library) } }
+        }
+        if (chip != "Folders") DocList(app, docs, "Press and hold a file and choose Add to favorites.") { held = it }
+        if (chip == "Folders" && folders.isEmpty()) Muted(t("Press and hold a folder in Files to add it here."))
+    }
+    held?.let { FileMenu(app, it, onHome = false) { held = null } }
+}
+
+@Composable
+fun FindScreen(app: AppState) {
+    var query by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf("All") }
+    var held by remember { mutableStateOf<Doc?>(null) }
+    val docs = remember(app.version) { app.db.docs() }
+    val shown = docs.filter {
+        (filter == "All" || it.kind.label == filter) && (it.fileName.contains(query, true) || it.subject.contains(query, true))
+    }
+    Screen("Search", onBack = app::back) {
+        Field(query, t("Search documents"), { query = it })
+        Chips(listOf("All", "PDF", "Word", "Excel", "PPT"), filter) { filter = it }
+        if (query.isNotBlank()) Muted("${shown.size} ${t("results for")} “$query”")
+        DocList(app, shown, "Nothing found") { held = it }
+        Secondary("Search inside PDFs", Modifier.fillMaxWidth()) { app.go(Route.Search()) }
+    }
+    held?.let { FileMenu(app, it, onHome = false) { held = null } }
+}
+
+/** Properties of one file. */
 @Composable
 fun DetailsScreen(app: AppState, id: Long) {
     val context = LocalContext.current
     val d = remember(app.version) { app.db.doc(id) } ?: return
-    var moving by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
-    val export = rememberExport(app, d)
-    Screen("Document details", onBack = app::back) {
-        Box(Modifier.align(Alignment.CenterHorizontally).size(140.dp, 186.dp).clip(RoundedCornerShape(4.dp)).background(cover(d.id)))
-        Text(d.name, Modifier.align(Alignment.CenterHorizontally).clickable { editing = true }, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Box8 {
+    val info by produceState<PdfInfo?>(null, id, app.version) {
+        value = if (d.kind != Kind.Pdf) null
+        else withContext(Dispatchers.IO) { runCatching { pdfInfo(File(pdfDir(context), d.file)) }.getOrNull() }
+    }
+    Screen("Properties", onBack = app::back) {
+        Box(Modifier.align(Alignment.CenterHorizontally)) { FileIcon(d.kind, 72.dp) }
+        Panel {
+            Setting("Name", d.fileName) { editing = true }
+            Setting("Type", d.extension.uppercase())
+            Setting("Size", size(d.size))
             Setting("Pages", "${d.pages}")
-            Setting("File size", mb(d.size))
-            Setting("Subject", d.subject.ifEmpty { "None" }) { editing = true }
-            Setting("Last opened", date(d.opened).replaceFirstChar { it.uppercase() })
-            Setting("Highlights", "${app.db.marks(d.id).count { it.type == "highlight" }}")
-        }
-        Primary("Continue reading", Modifier.fillMaxWidth()) { app.go(Route.Reader(d.id)) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Secondary(if (d.favorite) "Unfavorite" else "Favorite", Modifier.weight(1f)) {
-                app.db.update("docs", d.id, "favorite" to !d.favorite); app.changed()
+            Setting("Created", day(d.added))
+            if (d.kind == Kind.Pdf) {
+                Setting("Author", info?.author?.ifEmpty { "Not set" } ?: "…")
+                Setting("Digital signature", info?.let { if (it.signed) "Signed" else "None" } ?: "…")
+                Setting("Protection", info?.let { if (it.locked) "Password" else "None" } ?: "…")
             }
-            Secondary("Move", Modifier.weight(1f)) { moving = true }
-            Secondary("Delete", Modifier.weight(1f)) { deleting = true }
         }
-        Primary("Document tools", Modifier.fillMaxWidth()) { app.go(Route.Tools(d.id)) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Secondary("Edit pages", Modifier.weight(1f)) { app.go(Route.Pages(d.id)) }
-            Secondary("Save with marks", Modifier.weight(1f)) { export() }
-        }
+        Primary("Open", Modifier.fillMaxWidth()) { app.go(Route.Reader(d.id)) }
+        if (d.kind == Kind.Pdf) Secondary("Edit metadata", Modifier.fillMaxWidth()) { app.go(Route.Tools(d.id)) }
+        Secondary("Share", Modifier.fillMaxWidth()) { shareDocs(app, context, listOf(d)) }
+        Secondary("Secure delete", Modifier.fillMaxWidth()) { deleting = true }
     }
-    if (editing) Ask("Edit document", listOf("Name", "Subject"), listOf(d.name, d.subject), { editing = false }) {
-        app.db.update("docs", d.id, "name" to it[0].ifEmpty { d.name }, "subject" to it[1]); app.changed()
+    if (editing) Ask("Rename", listOf("Name"), listOf(d.name), { editing = false }) {
+        app.db.update("docs", d.id, "name" to it[0].ifEmpty { d.name }); app.changed()
     }
-    if (moving) Choose("Move to", listOf("None") + app.db.folders(), { moving = false }) {
-        app.db.update("docs", d.id, "folder" to if (it == "None") "" else it); app.changed()
-    }
-    if (deleting) Confirm("Delete this PDF?", "Its highlights and bookmarks are removed too. Your original file stays.", "Delete", { deleting = false }) {
-        File(pdfDir(context), d.file).delete()
+    if (deleting) Confirm(
+        "Secure delete?",
+        "The app's copy is written over with zeros and then deleted. Phone storage may still keep old traces, and the file you imported from stays.",
+        "Delete", { deleting = false }
+    ) {
+        val file = File(pdfDir(context), d.file)
         app.db.deleteDoc(d.id)
-        app.tab(Route.Library)
+        app.back()
         app.changed()
+        app.activity.lifecycleScope.launch(Dispatchers.IO) {
+            runCatching {
+                java.io.RandomAccessFile(file, "rws").use { out ->
+                    val zeros = ByteArray(64 * 1024)
+                    var left = out.length()
+                    while (left > 0) {
+                        val n = minOf(left, zeros.size.toLong()).toInt()
+                        out.write(zeros, 0, n)
+                        left -= n
+                    }
+                }
+            }
+            file.delete()
+        }
     }
 }

@@ -119,6 +119,33 @@ private fun PDPageContentStream.draw(
             setLineWidth(m.width * place.width)
             path(corners(a, c)); closePath(); stroke()
         }
+        "arrow" -> if (m.points.size > 1) {
+            val width = m.width * place.width
+            setLineWidth(width)
+            val (x1, y1) = place.at(m.points[0].first, m.points[0].second)
+            val (x2, y2) = place.at(m.points[1].first, m.points[1].second)
+            val length = kotlin.math.hypot(x2 - x1, y2 - y1).coerceAtLeast(0.01f)
+            val ax = (x2 - x1) / length
+            val ay = (y2 - y1) / length
+            val head = place.width / 40f + width
+            path(listOf(x1 to y1, x2 to y2)); stroke()
+            path(listOf(
+                x2 - ax * head - ay * head / 2 to y2 - ay * head + ax * head / 2, x2 to y2,
+                x2 - ax * head + ay * head / 2 to y2 - ay * head - ax * head / 2
+            )); stroke()
+        }
+        "image" -> lines.firstOrNull()?.let { (a, c) ->
+            textImage(doc, m)?.let { image ->
+                val left = minOf(a.first, c.first)
+                val right = maxOf(a.first, c.first)
+                val top = minOf(a.second, c.second)
+                val bottom = maxOf(a.second, c.second)
+                val (ox, oy) = place.at(left, bottom)
+                val (rx, ry) = place.at(right, bottom)
+                val (ux, uy) = place.at(left, top)
+                drawImage(image, Matrix(rx - ox, ry - oy, ux - ox, uy - oy, ox, oy))
+            }
+        }
         "pen" -> if (m.points.size > 1) {
             setLineWidth(m.width * place.width)
             path(m.points.map { place.at(it.first, it.second) })

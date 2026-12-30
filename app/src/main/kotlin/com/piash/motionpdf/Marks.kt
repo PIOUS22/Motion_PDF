@@ -1,6 +1,12 @@
 package com.piash.motionpdf
 
+import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
@@ -22,6 +28,16 @@ private class Change(val old: Mark?, val new: Mark?, val files: Files? = null)
 /** The PDF itself changed: copies from before and after, and the file they belong to. */
 private class Files(val target: java.io.File, val before: java.io.File, val after: java.io.File)
 
+/** Where inserted pictures and signatures are kept; set when the app starts. */
+var pictureFolder: java.io.File? = null
+private val pictures = object : LruCache<String, ImageBitmap>(24_000_000) {
+    override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+}
+
+private fun picture(name: String): ImageBitmap? = pictures.get(name) ?: pictureFolder?.let { folder ->
+    BitmapFactory.decodeFile(java.io.File(folder, name).path)?.asImageBitmap()?.also { pictures.put(name, it) }
+}
+
 /** Undo and redo for one document. Lasts until the app is closed. */
 class History {
     private val done = mutableStateListOf<Change>()
@@ -29,16 +45,23 @@ class History {
     val canUndo get() = done.isNotEmpty()
     val canRedo get() = undone.isNotEmpty()
 
-    fun add(db: Db, mark: Mark) = record(Change(null, mark.copy(id = db.addMark(mark))))
+    fun add(db: Db, mark: Mark): Long {
+        val id = db.addMark(mark)
+        record(Change(null, mark.copy(id = id)))
+        return id
+    }
 
     fun remove(db: Db, mark: Mark) {
         db.delete("marks", mark.id)
         record(Change(mark, null))
     }
 
-    fun swap(db: Db, old: Mark, new: Mark) {
+    /** Returns the id of the new mark. */
+    fun swap(db: Db, old: Mark, new: Mark): Long {
         db.delete("marks", old.id)
-        record(Change(old, new.copy(id = db.addMark(new))))
+        val id = db.addMark(new)
+        record(Change(old, new.copy(id = id)))
+        return id
     }
 
     fun changedFile(target: java.io.File, before: java.io.File, after: java.io.File) =
@@ -118,6 +141,22 @@ fun DrawScope.drawMark(m: Mark, measurer: TextMeasurer) {
             drawLine(color, Offset(s.x, (s.y + e.y) / 2), Offset(e.x, (s.y + e.y) / 2), line * 1.5f)
         }
         "shape" -> drawRect(color, a, Size(b.x - a.x, b.y - a.y), style = Stroke(m.width * size.width))
+        "arrow" -> if (p.size > 1) {
+            val width = m.width * size.width
+            drawLine(color, a, b, width, StrokeCap.Round)
+            val length = (b - a).getDistance().coerceAtLeast(1f)
+            val along = (b - a) / length
+            val across = Offset(-along.y, along.x)
+            val head = size.width / 40f + width
+            drawLine(color, b, b - along * head + across * (head / 2), width, StrokeCap.Round)
+            drawLine(color, b, b - along * head - across * (head / 2), width, StrokeCap.Round)
+        }
+        "image" -> if (p.size > 1) picture(m.text)?.let {
+            drawImage(
+                it, dstOffset = IntOffset(minOf(a.x, b.x).toInt(), minOf(a.y, b.y).toInt()),
+                dstSize = IntSize(abs(b.x - a.x).toInt().coerceAtLeast(1), abs(b.y - a.y).toInt().coerceAtLeast(1))
+            )
+        }
         "pen" -> if (p.size > 1) stroke(p, color, m.width * size.width)
         "sticky" -> {
             drawCircle(color, size.width / 40f, a)

@@ -32,11 +32,11 @@ import kotlin.math.hypot
 
 /**
  * color 0 keeps the old colour; scale 1 keeps the old size; null keeps the old weight or slant.
- * family: 0 the PDF's own font, 1 Helvetica, 2 Times, 3 Courier.
+ * family: 0 the PDF's own font, 1 Helvetica, 2 Times, 3 Courier. align: 0 as it was, 1 left, 2 centre, 3 right.
  */
 data class EditStyle(
     val color: Int = 0, val scale: Float = 1f, val bold: Boolean? = null, val italic: Boolean? = null,
-    val underline: Boolean = false, val strike: Boolean = false, val family: Int = 0
+    val underline: Boolean = false, val strike: Boolean = false, val family: Int = 0, val align: Int = 0
 )
 
 /** How the text in a box looks now: size in points, font name and colour. */
@@ -321,8 +321,17 @@ fun rewriteText(
         val value = words.take(count).joinToString(" ")
         words = words.drop(count)
 
-        val squeeze = (room / width(value)).coerceAtMost(1f)
-        val o = place.at(x, y)
+        val free = if (style.align == 0) room else 0.84f * place.width
+        val squeeze = (free / width(value)).coerceAtMost(1f)
+        // aligned text is placed between the page margins
+        val share = width(value) * squeeze / place.width
+        val start = when (style.align) {
+            1 -> 0.08f
+            2 -> (1f - share) / 2
+            3 -> 0.92f - share
+            else -> x
+        }
+        val o = place.at(start, y)
         val along = place.at(x + 0.01f, y)
         val length = hypot(along.first - o.first, along.second - o.second)
         val ax = (along.first - o.first) / length
@@ -378,6 +387,71 @@ fun rewriteText(
     }
     doc.save(target)
     result
+}
+
+/** The lines of a page as (left, right, baseline, words). Columns are kept apart. */
+private fun textLines(source: File, pageIndex: Int): List<Pair<List<Pair<Float, Float>>, String>> =
+    PDDocument.load(source, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+        val place = Place(doc.getPage(pageIndex))
+        val reader = Reader(place)
+        reader.startPage = pageIndex + 1
+        reader.endPage = pageIndex + 1
+        reader.getText(doc)
+        val rows = ArrayList<MutableList<Glyph>>()
+        reader.glyphs.sortedBy { it.y }.forEach {
+            if (rows.isEmpty() || it.y - rows.last().first().y > 0.004f) rows.add(mutableListOf(it)) else rows.last().add(it)
+        }
+        rows.flatMap { row ->
+            val parts = ArrayList<MutableList<Glyph>>()
+            row.sortedBy { it.x }.forEach {
+                if (parts.isEmpty() || (it.x - parts.last().last().end) * place.width > it.size * 2) parts.add(mutableListOf(it))
+                else parts.last().add(it)
+            }
+            parts.map { part ->
+                val words = StringBuilder()
+                var end = part.first().x
+                part.forEach { g ->
+                    if ((g.x - end) * place.width > g.size * 0.2f && !words.endsWith(" ")) words.append(' ')
+                    words.append(g.unicode)
+                    end = g.end
+                }
+                val y = part.first().y
+                listOf(part.first().x to y - 0.001f, part.maxOf { it.end } to y + 0.001f) to words.toString()
+            }
+        }
+    }
+
+/**
+ * Replaces words in every line that holds them and writes the result to target.
+ * Returns how many lines changed; with none, target is not written.
+ */
+fun replaceAll(
+    source: File, target: File, find: String, with: String,
+    picture: (PDDocument, String, Int, Boolean, Boolean, Boolean) -> Drawn
+): Int {
+    if (find.isEmpty()) return 0
+    val pages = PDDocument.load(source, MemoryUsageSetting.setupTempFileOnly()).use {
+        check(!it.isEncrypted) { "This PDF is protected. Remove its password first" }
+        it.numberOfPages
+    }
+    var current = source
+    var count = 0
+    val step = File(target.path + ".step")
+    try {
+        for (page in 0 until pages) {
+            for ((box, words) in textLines(current, page)) {
+                if (count >= 200 || !words.contains(find, ignoreCase = true)) continue
+                val changed = words.replace(find, with, ignoreCase = true)
+                if (rewriteText(current, step, page, box, changed, EditStyle(), picture) == Rewrite.NothingFound) continue
+                step.copyTo(target, overwrite = true)
+                current = target
+                count++
+            }
+        }
+    } finally {
+        step.delete()
+    }
+    return count
 }
 
 /** A character code as the bytes that stood for it in the page. */

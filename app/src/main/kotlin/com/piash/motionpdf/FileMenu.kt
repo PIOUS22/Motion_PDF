@@ -24,26 +24,32 @@ import java.io.File
 /** A file stays off the Home lists until it is opened again. */
 fun onHomeList(app: AppState, d: Doc) = app.prefs.getLong("hide${d.id}", 0L) < maxOf(d.opened, d.added)
 
-/** Sends a copy to another app, with highlights and drawings written into it. */
-private fun share(app: AppState, context: Context, d: Doc) {
+/** Sends copies to another app. PDFs go with their highlights and drawings written in. */
+fun shareDocs(app: AppState, context: Context, docs: List<Doc>) {
+    if (docs.isEmpty()) return
     app.activity.lifecycleScope.launch {
         val result = withContext(Dispatchers.IO) {
             runCatching {
                 val folder = File(context.cacheDir, "share").apply { deleteRecursively(); mkdirs() }
-                val name = d.name.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(60).ifBlank { "Document" }
-                val target = File(folder, "$name.pdf")
-                if (app.db.marks(d.id).isEmpty()) File(pdfDir(context), d.file).copyTo(target)
-                else target.outputStream().use { writeMarked(context, app, d, it) }
-                target
+                docs.mapIndexed { i, d ->
+                    val name = d.name.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(60).ifBlank { "Document" }
+                    var target = File(folder, "$name.${d.extension}")
+                    if (target.exists()) target = File(folder, "$name $i.${d.extension}")
+                    if (d.kind != Kind.Pdf || app.db.marks(d.id).isEmpty()) File(pdfDir(context), d.file).copyTo(target)
+                    else target.outputStream().use { writeMarked(context, app, d, it) }
+                    target
+                }
             }
         }
-        result.onSuccess {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", it)
-            val send = Intent(Intent.ACTION_SEND).setType("application/pdf")
-                .putExtra(Intent.EXTRA_STREAM, uri)
+        result.onSuccess { files ->
+            val uris = ArrayList(files.map { FileProvider.getUriForFile(context, "${context.packageName}.files", it) })
+            val types = docs.map { mimeOf(it.extension) }.distinct()
+            val send = Intent(if (uris.size == 1) Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE)
+                .setType(if (types.size == 1) types[0] else "*/*")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            send.clipData = ClipData.newRawUri("", uri)
-            context.startActivity(Intent.createChooser(send, "Share PDF"))
+            if (uris.size == 1) send.putExtra(Intent.EXTRA_STREAM, uris[0]) else send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            send.clipData = ClipData.newRawUri("", uris[0]).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
+            context.startActivity(Intent.createChooser(send, "Share"))
         }.onFailure { toast(context, "Could not share: ${it.message}") }
     }
 }
@@ -57,7 +63,7 @@ private fun duplicate(app: AppState, context: Context, d: Doc) {
     }
 }
 
-/** The menu shown after pressing and holding a PDF. */
+/** The menu shown after pressing and holding a file. */
 @Composable
 fun FileMenu(app: AppState, d: Doc, onHome: Boolean, onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -68,7 +74,7 @@ fun FileMenu(app: AppState, d: Doc, onHome: Boolean, onDismiss: () -> Unit) {
             Text(d.name, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Setting("Open") { onDismiss(); app.go(Route.Reader(d.id)) }
             Setting("Rename") { step = "rename" }
-            Setting("Share") { onDismiss(); share(app, context, d) }
+            Setting("Share") { onDismiss(); shareDocs(app, context, listOf(d)) }
             Setting("Duplicate") { onDismiss(); duplicate(app, context, d) }
             Setting(if (d.favorite) "Remove from favorites" else "Add to favorites") {
                 app.db.update("docs", d.id, "favorite" to !d.favorite)
@@ -102,7 +108,7 @@ fun FileMenu(app: AppState, d: Doc, onHome: Boolean, onDismiss: () -> Unit) {
     }
     if (step == "delete") Confirm(
         "Remove from storage?",
-        "This deletes the app's copy of the PDF with its highlights and bookmarks. The file you imported it from stays on your phone.",
+        "This deletes the app's copy of the file with its highlights and bookmarks. The file you imported it from stays on your phone.",
         "Delete", onDismiss
     ) {
         File(pdfDir(context), d.file).delete()

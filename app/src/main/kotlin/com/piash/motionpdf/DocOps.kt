@@ -1,5 +1,6 @@
 package com.piash.motionpdf
 
+import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
@@ -134,8 +135,14 @@ fun setProperties(source: File, target: File, title: String, author: String, sub
     doc.documentCatalog.metadata = null
 }
 
-fun protectPdf(source: File, target: File, password: String) = edit(source, target) { doc ->
-    val policy = StandardProtectionPolicy(password, password, AccessPermission())
+fun protectPdf(
+    source: File, target: File, password: String, owner: String = password, print: Boolean = true, copy: Boolean = true
+) = edit(source, target) { doc ->
+    val allowed = AccessPermission()
+    allowed.setCanPrint(print)
+    allowed.setCanExtractContent(copy)
+    // the permission password, if it differs, is the one that lifts the limits
+    val policy = StandardProtectionPolicy(owner, password, allowed)
     policy.encryptionKeyLength = 256
     doc.protect(policy)
 }
@@ -164,3 +171,17 @@ fun compressPdf(source: File, target: File, smaller: (PDDocument, PDImageXObject
         }
         doc.pages.forEach { page: PDPage -> page.resources?.let(::visit) }
     }
+
+data class PdfInfo(val author: String, val signed: Boolean, val locked: Boolean)
+
+fun pdfInfo(source: File): PdfInfo = try {
+    PDDocument.load(source, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+        PdfInfo(
+            doc.documentInformation.author.orEmpty(),
+            runCatching { doc.signatureDictionaries.isNotEmpty() }.getOrDefault(false),
+            doc.isEncrypted
+        )
+    }
+} catch (e: InvalidPasswordException) {
+    PdfInfo("", false, true)
+}

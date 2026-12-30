@@ -3,6 +3,14 @@
 Every push to `main` builds a signed APK and publishes it as a new GitHub release (1.0.N).
 The app checks the latest release, notifies you, and installs the update over the old version.
 
+## New design (tabs: Home, Files, Tools, Favorites, Settings)
+
+- Opens PDF, Word, Excel, PowerPoint and picture files. Office files are read-only and show content, not exact layout.
+- Tools: scan (Google document scanner, needs Google Play services), OCR in English and Bangla (Tesseract; the language file is downloaded on first use), merge, split, compress, protect, convert, signature, manage pages.
+- Notes, Study, Flashcards, Bookmarks, Highlights and Account are under Settings, "Study and more".
+- Image editing works on pictures and signatures added in the app, not on pictures already printed in a PDF.
+- Bangla menus cover the main screens only.
+
 ## One-time setup
 
 1. The repository must be **public** (the app reads releases without a login).

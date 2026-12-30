@@ -31,7 +31,7 @@ import org.json.JSONObject
 
 @Composable
 private fun Mark3(size: Int) {
-    Box(Modifier.size(size.dp).clip(RoundedCornerShape((size / 5).dp)).background(Indigo), Alignment.Center) {
+    Box(Modifier.size(size.dp).clip(RoundedCornerShape((size / 5).dp)).background(brand()), Alignment.Center) {
         Box(Modifier.fillMaxWidth().height((size / 6).dp).background(Color(0xFFFDE047)))
     }
 }
@@ -74,7 +74,7 @@ fun CodeBoxes(code: String, onChange: (String) -> Unit) {
                     Box(
                         Modifier.weight(1f).padding(horizontal = 4.dp).height(60.dp).clip(RoundedCornerShape(8.dp))
                             .background(MaterialTheme.colorScheme.surface)
-                            .border(1.dp, if (i == code.length) Indigo else MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp)),
+                            .border(1.dp, if (i == code.length) brand() else MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp)),
                         Alignment.Center
                     ) { Text(code.getOrNull(i)?.toString() ?: "", fontSize = 22.sp, fontWeight = FontWeight.Bold) }
                 }

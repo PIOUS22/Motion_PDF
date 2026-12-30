@@ -145,7 +145,7 @@ fun Bars(values: List<Int>) {
 @Composable
 fun Avatar(name: String, photo: String, size: Int) {
     val picture = remember(photo) { decodePhoto(photo) }
-    Box(Modifier.size(size.dp).clip(CircleShape).background(Indigo), Alignment.Center) {
+    Box(Modifier.size(size.dp).clip(CircleShape).background(brand()), Alignment.Center) {
         if (picture != null) androidx.compose.foundation.Image(
             picture, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop
         ) else Text(
