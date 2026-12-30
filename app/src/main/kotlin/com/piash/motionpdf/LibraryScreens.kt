@@ -192,7 +192,7 @@ fun HomeScreen(app: AppState) {
                 TypeTile(k, filter == k, Modifier.weight(1f)) { filter = k }
             }
         }
-        Surface(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).clickable { app.go(Route.Recent) }, shape = RoundedCornerShape(22.dp), color = brand()) {
+        Surface(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).clickable { app.go(Route.Recent()) }, shape = RoundedCornerShape(22.dp), color = brand()) {
             Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(t("Recently Added"), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
