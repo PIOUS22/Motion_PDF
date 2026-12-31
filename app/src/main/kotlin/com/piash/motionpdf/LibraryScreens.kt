@@ -308,6 +308,7 @@ fun LibraryScreen(app: AppState) {
                 DropdownMenu(menu, { menu = false }) {
                     DropdownMenuItem({ Text(t("Add file")) }, { menu = false; add() })
                     DropdownMenuItem({ Text(t("Add folder")) }, { menu = false; addFolder() })
+                    DropdownMenuItem({ Text(t("Sync folders now")) }, { menu = false; app.activity.lifecycleScope.launch { syncFolders(app, say = true) } })
                     DropdownMenuItem({ Text(t("New Word document")) }, { menu = false; naming = true })
                     DropdownMenuItem({ Text(t("Recent")) }, { menu = false; app.go(Route.Recent()) })
                     DropdownMenuItem({ Text(t("Search")) }, { menu = false; app.go(Route.Find) })
@@ -419,8 +420,17 @@ fun LibraryScreen(app: AppState) {
     if (folderHeld.isNotEmpty()) {
         val path = folderHeld
         val favorite = app.prefs.getStringSet("favFolders", emptySet()).orEmpty()
-        Choose(path.substringAfterLast('/'), listOf(if (path in favorite) "Remove from favorites" else "Add to favorites", "Delete folder"), { folderHeld = "" }) {
+        val options = listOfNotNull(
+            if (path in favorite) "Remove from favorites" else "Add to favorites",
+            if (path in linkedFolders(app)) "Stop syncing with phone" else null,
+            "Delete folder"
+        )
+        Choose(path.substringAfterLast('/'), options, { folderHeld = "" }) {
             if (it == "Delete folder") removing = path
+            else if (it == "Stop syncing with phone") {
+                stopSyncing(app, path)
+                toast(context, "The files stay here and no longer follow the phone")
+            }
             else {
                 app.prefs.edit().putStringSet("favFolders", if (path in favorite) favorite - path else favorite + path).apply()
                 app.changed()

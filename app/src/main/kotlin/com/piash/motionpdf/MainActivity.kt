@@ -161,6 +161,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         lifecycleScope.launch { Updater.check(this@MainActivity) }
+        lifecycleScope.launch { syncFolders(app) } // pick up changes made to added folders
     }
 
     override fun onNewIntent(intent: Intent) {

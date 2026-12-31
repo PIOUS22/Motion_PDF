@@ -109,7 +109,10 @@ Inter font by The Inter Project Authors, SIL Open Font License 1.1.
 - **Word**: plus button, New Word document; or open a .docx and tap the pencil. Paragraphs, headings, B/I/U, size,
   alignment and tables. Pictures, headers and page setup in existing files are kept. Formatting is per paragraph.
 - **Add folder** (plus button or Files): copies every PDF, Word, Excel, PowerPoint and picture file of a phone folder,
-  keeping the folder's name and subfolders. Adding it again brings only new files. Up to 500 files at a time.
+  keeping the folder's name and subfolders. Up to 500 files per folder.
+  The app folder then follows the phone folder each time you return to the app: new, changed, renamed and deleted
+  files. One way only (phone to app). A copy you edited or marked is never overwritten or deleted.
+  Press and hold the folder to stop syncing.
 - **Shape** offers 8 shapes, outlined or filled. **Arrow** offers 7 styles. Tap the tool to choose.
 - **Stamp** also saves your own stamps (words, color, border), with an optional date and size. Drag a stamp to move it.
 - In **Edit text**, lines have dashed boxes: tap to edit, scroll with one finger, press and hold then drag for an area.
