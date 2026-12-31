@@ -28,10 +28,14 @@ class Pdf(file: File) {
     val pages: Int = renderer.pageCount
 
     /** Height divided by width. */
+    fun ratio(index: Int): Float = ratios[index] ?: measure(index) // kept, so scrolling doesn't wait for a render
+
+    private val ratios = java.util.concurrent.ConcurrentHashMap<Int, Float>()
+
     @Synchronized
-    fun ratio(index: Int): Float {
+    private fun measure(index: Int): Float {
         if (closed) return 1.41f
-        return renderer.openPage(index).use { it.height.toFloat() / it.width }
+        return renderer.openPage(index).use { it.height.toFloat() / it.width }.also { ratios[index] = it }
     }
 
     /** Page width in points. */

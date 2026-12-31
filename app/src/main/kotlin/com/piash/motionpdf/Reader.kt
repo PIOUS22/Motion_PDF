@@ -1,5 +1,13 @@
 package com.piash.motionpdf
 
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.onSizeChanged
+import kotlinx.coroutines.Job
+import kotlin.math.roundToInt
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowCompat
@@ -142,8 +150,12 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
     var page by remember { mutableIntStateOf(first) }
     val list = rememberLazyListState(first)
     var zoom by remember { mutableFloatStateOf(1f) }
-    val sideways = rememberScrollState()
-    val upDown = rememberScrollState() // used in single page mode
+    // replaced, not scrolled, after a zoom: a new one can start further than the old page width allowed
+    var sideways by remember { mutableStateOf(ScrollState(0)) }
+    var upDown by remember { mutableStateOf(ScrollState(0)) } // used in single page mode
+    val pinch = remember { Pinch() }
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
+    var zoomJob by remember { mutableStateOf<Job?>(null) }
     var controls by remember { mutableStateOf(true) } // false = full screen
 
     // full screen also hides the phone's status and navigation bars; a swipe from the edge peeks at them
@@ -339,6 +351,36 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
         }
     }
 
+    /** Lays the pages out at the size the fingers left them, keeping the same spot on screen. */
+    fun settleZoom() {
+        val scale = pinch.scale
+        if (scale == 1f && pinch.x == 0f && pinch.y == 0f) return
+        val across = (sideways.value * scale - pinch.x).roundToInt().coerceAtLeast(0)
+        if (continuous) {
+            val top = (list.firstVisibleItemScrollOffset * scale - pinch.y).roundToInt()
+            list.requestScrollToItem(list.firstVisibleItemIndex, top)
+        } else {
+            upDown = ScrollState((upDown.value * scale - pinch.y).roundToInt().coerceAtLeast(0))
+        }
+        sideways = ScrollState(across)
+        zoom = (zoom * scale).coerceIn(1f, 4f)
+        pinch.reset()
+    }
+
+    /** The + and - buttons: glide to the new size. */
+    fun zoomTo(target: Float) {
+        if (zoomJob?.isActive == true) return
+        val end = target.coerceIn(1f, 4f) / zoom
+        if (end == 1f) return
+        zoomJob = scope.launch {
+            val center = Offset(viewport.width / 2f, viewport.height / 2f)
+            animate(1f, end, animationSpec = tween(180)) { value, _ ->
+                pinch.change(value / pinch.scale, center, Offset.Zero, zoom, sideways.value, viewport.width)
+            }
+            settleZoom()
+        }
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp && !compact
         Column {
@@ -391,20 +433,39 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
             }
             Row(Modifier.weight(1f)) {
                 BoxWithConstraints(
-                    Modifier.weight(1f).fillMaxHeight().pointerInput(Unit) {
+                    Modifier.weight(1f).fillMaxHeight().clipToBounds().onSizeChanged { viewport = it }.pointerInput(Unit) {
                         // two fingers zoom and move the page with any tool; one finger scrolls or draws
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
-                            do {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                if (event.changes.count { it.pressed } > 1) {
-                                    zoom = (zoom * event.calculateZoom()).coerceIn(1f, 4f)
-                                    val pan = event.calculatePan()
-                                    sideways.dispatchRawDelta(-pan.x)
-                                    if (continuous) list.dispatchRawDelta(-pan.y) else upDown.dispatchRawDelta(-pan.y)
-                                    event.changes.forEach { it.consume() }
-                                }
-                            } while (event.changes.any { it.pressed })
+                            var spread = 1f
+                            var zooming = false
+                            try {
+                                do {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (event.changes.count { it.pressed } > 1) {
+                                        val factor = event.calculateZoom()
+                                        val pan = event.calculatePan()
+                                        spread *= factor
+                                        if (!zooming && abs(spread - 1f) > 0.04f) {
+                                            zooming = true
+                                            zoomJob?.cancel()
+                                        }
+                                        if (zooming) {
+                                            val center = event.calculateCentroid(useCurrent = false)
+                                            if (center != Offset.Unspecified) {
+                                                pinch.change(factor, center, pan, zoom, sideways.value, size.width)
+                                            }
+                                        } else {
+                                            // two fingers moving together: scroll as usual
+                                            sideways.dispatchRawDelta(-pan.x)
+                                            if (continuous) list.dispatchRawDelta(-pan.y) else upDown.dispatchRawDelta(-pan.y)
+                                        }
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                } while (event.changes.any { it.pressed })
+                            } finally {
+                                if (zooming) settleZoom()
+                            }
                         }
                     }
                 ) {
@@ -418,7 +479,15 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                             { selection = it }, { draft = it }, { pick(it) }, { picture = it }
                         )
                     }
-                    Box(Modifier.fillMaxSize().horizontalScroll(sideways, enabled = free)) {
+                    Box(
+                        Modifier.fillMaxSize().graphicsLayer {
+                            transformOrigin = TransformOrigin(0f, 0f)
+                            scaleX = pinch.scale
+                            scaleY = pinch.scale
+                            translationX = pinch.x
+                            translationY = pinch.y
+                        }.horizontalScroll(sideways, enabled = free)
+                    ) {
                         if (continuous) LazyColumn(
                             Modifier.width(width).fillMaxHeight(), state = list, userScrollEnabled = free,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -480,8 +549,8 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                         IconButton({ show(page - 1) }, enabled = page > 0) { Icon(Icons.back, "Previous page") }
                         IconButton({ show(page + 1) }, enabled = page < pdf.pages - 1) { Icon(Icons.next, "Next page") }
-                        TextButton({ zoom = (zoom - 0.25f).coerceAtLeast(1f) }) { Text("−", fontSize = 22.sp) }
-                        TextButton({ zoom = (zoom + 0.25f).coerceAtMost(4f) }) { Text("+", fontSize = 22.sp) }
+                        TextButton({ zoomTo(zoom - 0.25f) }) { Text("−", fontSize = 22.sp) }
+                        TextButton({ zoomTo(zoom + 0.25f) }) { Text("+", fontSize = 22.sp) }
                         IconButton({ choosingTool = true }) { Icon(Icons.pen, "Edit tools") }
                         TextButton({ jumping = true }) { Text("${page + 1} / ${pdf.pages}", fontWeight = FontWeight.Bold) }
                         IconButton({ sheet = "navigate" }) { Icon(Icons.pages, "Contents and pages") }
@@ -677,7 +746,11 @@ private fun PageView(
     val scope = rememberCoroutineScope()
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
     val ratio = remember(pdf, index) { pdf.ratio(index) }
-    LaunchedEffect(pdf, index, px) { bitmap = withContext(Dispatchers.IO) { pdf.render(index, px) } }
+    LaunchedEffect(pdf, index, px) {
+        // after a zoom the old picture stays, stretched, while the sharp one is drawn
+        if (bitmap != null) delay(120)
+        bitmap = withContext(Dispatchers.IO) { pdf.render(index, px) }
+    }
     var line by remember { mutableStateOf<List<Offset>>(emptyList()) }
     var from by remember { mutableStateOf<Offset?>(null) }
     var to by remember { mutableStateOf<Offset?>(null) }
