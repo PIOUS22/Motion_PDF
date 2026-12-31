@@ -1,5 +1,7 @@
 package com.piash.motionpdf
 
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
@@ -88,10 +90,6 @@ private val annotations = listOf(
     Tool.Stamp, Tool.Marker, Tool.Text, Tool.Measure, Tool.Eraser
 )
 
-private val stamps = listOf(
-    "APPROVED" to 0xFF16A34A.toInt(), "REJECTED" to 0xFFEF4444.toInt(), "DRAFT" to 0xFFF59E0B.toInt(),
-    "CONFIDENTIAL" to 0xFFEF4444.toInt(), "IMPORTANT" to 0xFF2563EB.toInt(), "✓" to 0xFF16A34A.toInt(), "✗" to 0xFFEF4444.toInt()
-)
 
 private class Style {
     var tool by mutableStateOf(Tool.Select)
@@ -99,7 +97,12 @@ private class Style {
     var penColor by mutableIntStateOf(penColors[1])
     var width by mutableFloatStateOf(3f)
     var opacity by mutableFloatStateOf(1f)
-    var stamp by mutableStateOf("APPROVED")
+    var stamp by mutableStateOf(builtStamps.first())
+    var stampSize by mutableFloatStateOf(1f)
+    var stampDate by mutableStateOf(false)
+    var shape by mutableStateOf("rectangle")
+    var filled by mutableStateOf(false)
+    var arrow by mutableStateOf("open")
 }
 
 /** Text picked with a long press: one pair of corners per line. */
@@ -310,7 +313,40 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
         placing = false
         if (style.tool == t && t in listOf(Tool.Highlight, Tool.Underline, Tool.Strike, Tool.Pen, Tool.Shape, Tool.Marker, Tool.Text, Tool.Stamp, Tool.Arrow, Tool.Comment))
             sheet = "style"
-        else style.tool = t
+        else {
+            style.tool = t
+            // these have kinds to pick from, so show them straight away
+            if (t == Tool.Shape || t == Tool.Arrow || t == Tool.Stamp) sheet = "style"
+        }
+    }
+
+    /** Scrolls so that the chosen line stays in view above the keyboard. */
+    fun reveal(e: LineEdit) {
+        if (!continuous) return
+        val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == e.page } ?: return
+        val from = item.offset + e.corners.first().second * item.size - viewport.height * 0.2f
+        scope.launch { list.animateScrollBy(from) }
+    }
+
+    LaunchedEffect(edit, edit?.typing) {
+        val e = edit ?: return@LaunchedEffect
+        if (e.adding) return@LaunchedEffect
+        delay(350) // wait for the edit bar and keyboard to take their space
+        reveal(e)
+    }
+
+    /** Goes to the line before or after the chosen one on the same page. */
+    fun step(by: Int) {
+        val e = edit ?: return
+        if (e.changed) return toast(context, "Tap Apply or Cancel first")
+        scope.launch {
+            val lines = withContext(Dispatchers.IO) { runCatching { linesOf(words.words(e.page)) }.getOrDefault(emptyList()) }
+            val (x, y) = e.corners.first()
+            val now = lines.indices.minByOrNull { abs(lines[it].second[0].second - y) * 4 + abs(lines[it].second[0].first - x) }
+            val next = now?.let { lines.getOrNull(it + by) }
+            if (next == null) toast(context, "No more lines on this page")
+            else edit = LineEdit(e.page, next.second, next.first)
+        }
     }
 
     @Composable
@@ -405,7 +441,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                 More()
             }
             val hint = when (style.tool) {
-                Tool.Stamp -> "Tap to place ${style.stamp}. Tap the stamp tool again to choose another."
+                Tool.Stamp -> "Tap to place ${style.stamp.label}. Drag a stamp to move it. Tap the stamp tool again for more."
                 Tool.Measure -> "Drag between two points to measure on the page."
                 Tool.Comment -> "Drag over words to comment on them."
                 Tool.Arrow -> "Drag from the start to the point of the arrow."
@@ -471,7 +507,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                 ) {
                     val width = maxWidth * zoom
                     val px = with(LocalDensity.current) { width.toPx() }.toInt().coerceIn(1, 2200)
-                    val free = style.tool == Tool.Select
+                    val free = style.tool == Tool.Select || style.tool == Tool.EditText // one finger scrolls
                     val view: @Composable (Int) -> Unit = { i ->
                         PageView(
                             app, pdf, file, words, history, id, i, px, tint, marks.filter { it.page == i }, style,
@@ -518,7 +554,8 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                 },
                 onCancel = { edit = null },
                 onClose = ::closeEditing,
-                onFind = { finding = true }
+                onFind = { finding = true },
+                onStep = ::step
             ) else if (imaging) ImageBar(app, pdf, history, id, page, marks.firstOrNull { it.id == picture }) { picture = it }
             else if (annotating) Column(Modifier.background(MaterialTheme.colorScheme.surface)) {
                 HorizontalDivider()
@@ -783,6 +820,13 @@ private fun PageView(
         onSelect(select(index, found, a, b))
     }
 
+    // thin boxes show which lines can be tapped
+    var editable by remember { mutableStateOf<List<Pair<String, List<Pair<Float, Float>>>>>(emptyList()) }
+    LaunchedEffect(tool == Tool.EditText, words, index) {
+        editable = if (tool != Tool.EditText) emptyList()
+        else withContext(Dispatchers.IO) { runCatching { linesOf(words.words(index)) }.getOrDefault(emptyList()) }
+    }
+
     // shows the change on the page before it is applied
     val preview = current?.let { e ->
         if (e.adding || !(e.text != e.old || e.color != 0 || e.scale != 1f || e.isBold)) null
@@ -828,13 +872,16 @@ private fun PageView(
                             Tool.Note -> onNote(Draft(index, x, y, null))
                             Tool.Select -> opened = hit
                             Tool.Image -> choosePicture(marks.lastOrNull { it.type == "image" && touches(it, x, y) }?.id)
-                            Tool.Stamp -> {
-                                val label = style.stamp
-                                val w = label.length * 0.024f + 0.03f
-                                val h = 0.055f / ratio
+                            Tool.Stamp -> if (hit?.type != "stamp") {
+                                val stamp = style.stamp
+                                val label = if (!style.stampDate) stamp.label else stamp.label + "  " +
+                                    java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.US).format(java.util.Date())
+                                val tall = if (stamp.shape == 3) 1.4f else 1f // an oval needs more room
+                                val w = ((label.length * 0.024f + 0.03f) * style.stampSize * tall).coerceAtMost(0.95f)
+                                val h = (0.055f / ratio * style.stampSize * tall).coerceAtMost(0.5f)
                                 val left = (x - w / 2).coerceIn(0f, 1f - w)
                                 val top = (y - h / 2).coerceIn(0f, 1f - h)
-                                add("stamp", stamps.first { it.first == label }.second, listOf(left to top, left + w to top + h), -1f, label)
+                                add("stamp", stamp.color, listOf(left to top, left + w to top + h), -1f - stamp.shape, label)
                             }
                             Tool.EditText -> {
                                 val own = marks.lastOrNull { (it.type == "replace" || it.type == "text") && touches(it, x, y) }
@@ -870,8 +917,90 @@ private fun PageView(
                         }
                     )
                 }
+                .pointerInput(tool, words) {
+                    // press and hold, then drag, to choose any area, even on a scanned page
+                    if (tool != Tool.EditText) return@pointerInput
+                    fun part(at: Offset) = (at.x / size.width).coerceIn(0f, 1f) to (at.y / size.height).coerceIn(0f, 1f)
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { line = listOf(it) },
+                        onDragCancel = { line = emptyList() },
+                        onDragEnd = {
+                            val pts = line.map { part(it) }
+                            line = emptyList()
+                            if (pts.size < 2) return@detectDragGesturesAfterLongPress
+                            val a = pts.first()
+                            val b = pts.last()
+                            val rect = listOf(minOf(a.first, b.first) to minOf(a.second, b.second), maxOf(a.first, b.first) to maxOf(a.second, b.second))
+                            scope.launch {
+                                val found = withContext(Dispatchers.IO) {
+                                    runCatching { textIn(file, index, rect[0].first, rect[0].second, rect[1].first, rect[1].second) }.getOrDefault("")
+                                }
+                                pick(LineEdit(index, rect, found.trim().replace(Regex("\\s+"), " ")))
+                            }
+                        }
+                    ) { change, _ ->
+                        change.consume()
+                        line = line + change.position
+                    }
+                }
+                .pointerInput(tool, marks) {
+                    // drags that start on a handle, on added text or on a stamp; any other drag scrolls
+                    if (tool != Tool.EditText && tool != Tool.Stamp) return@pointerInput
+                    fun part(at: Offset) = (at.x / size.width).coerceIn(0f, 1f) to (at.y / size.height).coerceIn(0f, 1f)
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        val ends = current?.takeIf { !it.adding }?.corners
+                        handle = if (ends == null) -1 else listOf(ends.first(), ends.last()).indexOfFirst {
+                            (Offset(it.first * size.width, it.second * size.height) - down.position).getDistance() < 32.dp.toPx()
+                        }
+                        val at = part(down.position)
+                        val hit = if (handle >= 0) null else marks.lastOrNull {
+                            (it.type == "stamp" || (tool == Tool.EditText && it.type == "text")) && touches(it, at.first, at.second)
+                        }
+                        if (handle < 0 && hit == null) return@awaitEachGesture
+                        began = down.position
+                        stretching = false
+                        var moved = false
+                        val finished = drag(down.id) { change ->
+                            // a shaky tap is still a tap
+                            if (!moved && (change.position - down.position).getDistance() < viewConfiguration.touchSlop) return@drag
+                            change.consume()
+                            moved = true
+                            val chosen = current
+                            if (handle >= 0 && chosen != null) {
+                                val (x, y) = part(change.position)
+                                var (left, top) = chosen.corners.first()
+                                var (right, bottom) = chosen.corners.last()
+                                if (handle == 0) { left = minOf(x, right - 0.02f); top = minOf(y, bottom - 0.005f) }
+                                else { right = maxOf(x, left + 0.02f); bottom = maxOf(y, top + 0.005f) }
+                                chosen.corners = listOf(left to top, right to bottom)
+                            } else if (hit != null) moving = hit to (change.position - began)
+                        }
+                        val held = moving
+                        val chosen = current
+                        moving = null
+                        if (handle >= 0 && chosen != null && moved) {
+                            val (a, b) = chosen.corners.first() to chosen.corners.last()
+                            scope.launch {
+                                val found = withContext(Dispatchers.IO) {
+                                    runCatching { textIn(file, index, a.first, a.second, b.first, b.second) }.getOrDefault("")
+                                }.trim().replace(Regex("\\s+"), " ")
+                                // words typed by the person are kept
+                                if (chosen.text == chosen.old) chosen.text = found
+                                chosen.old = found
+                            }
+                        } else if (held != null && finished) {
+                            val (m, by) = held
+                            val dx = by.x / size.width
+                            val dy = by.y / size.height
+                            history.swap(app.db, m, m.copy(points = m.points.map { it.first + dx to it.second + dy }))
+                            app.changed()
+                        }
+                        handle = -1
+                    }
+                }
                 .pointerInput(tool, words, marks) {
-                    if (tool in listOf(Tool.Select, Tool.Eraser, Tool.Text, Tool.Note, Tool.Stamp, Tool.Image)) return@pointerInput
+                    if (tool in listOf(Tool.Select, Tool.EditText, Tool.Eraser, Tool.Text, Tool.Note, Tool.Stamp, Tool.Image)) return@pointerInput
                     fun part(at: Offset) = (at.x / size.width).coerceIn(0f, 1f) to (at.y / size.height).coerceIn(0f, 1f)
                     fun read(a: Pair<Float, Float>, b: Pair<Float, Float>, then: (String) -> Unit) = scope.launch {
                         val text = withContext(Dispatchers.IO) {
@@ -881,47 +1010,10 @@ private fun PageView(
                     }
                     detectDragGestures(
                         onDragStart = { at ->
-                            if (tool == Tool.EditText) {
-                                // the two round handles of the chosen line
-                                val ends = current?.takeIf { !it.adding }?.corners
-                                handle = if (ends == null) -1 else listOf(ends.first(), ends.last()).indexOfFirst {
-                                    (Offset(it.first * size.width, it.second * size.height) - at).getDistance() < 32.dp.toPx()
-                                }
-                                if (handle >= 0) return@detectDragGestures
-                                val p = part(at)
-                                val hit = marks.lastOrNull { (it.type == "text" || it.type == "stamp") && touches(it, p.first, p.second) }
-                                if (hit != null) {
-                                    began = at
-                                    stretching = false
-                                    moving = hit to Offset.Zero
-                                    return@detectDragGestures
-                                }
-                            }
                             line = listOf(at)
                         },
-                        onDragCancel = { line = emptyList(); moving = null; handle = -1 },
+                        onDragCancel = { line = emptyList() },
                         onDragEnd = {
-                            val moved = moving
-                            val chosen = current
-                            if (handle >= 0 && chosen != null) {
-                                handle = -1
-                                val (a, b) = chosen.corners.first() to chosen.corners.last()
-                                read(a, b) {
-                                    // words typed by the person are kept
-                                    if (chosen.text == chosen.old) chosen.text = it
-                                    chosen.old = it
-                                }
-                                return@detectDragGestures
-                            }
-                            if (moved != null) {
-                                val (m, by) = moved
-                                moving = null
-                                val dx = by.x / size.width
-                                val dy = by.y / size.height
-                                history.swap(app.db, m, m.copy(points = m.points.map { it.first + dx to it.second + dy }))
-                                app.changed()
-                                return@detectDragGestures
-                            }
                             val pts = line.map { part(it) }
                             line = emptyList()
                             if (pts.size < 2) return@detectDragGestures
@@ -933,8 +1025,8 @@ private fun PageView(
                             when (tool) {
                                 Tool.Pen -> add("pen", pen, pts, thick)
                                 Tool.Marker -> add("pen", (style.lineColor and 0x00FFFFFF) or (0x66 shl 24), pts, thick * 4)
-                                Tool.Shape -> add("shape", pen, rect, thick)
-                                Tool.Arrow -> add("arrow", pen, listOf(a, b), thick)
+                                Tool.Shape -> add("shape", pen, rect, thick, style.shape + if (style.filled) " fill" else "")
+                                Tool.Arrow -> add("arrow", pen, listOf(a, b), thick, style.arrow)
                                 Tool.Comment -> read(rect[0], rect[1]) { commenting = rect to it }
                                 Tool.Measure -> {
                                     // page sizes are in points, 72 to an inch
@@ -942,8 +1034,6 @@ private fun PageView(
                                     val cm = kotlin.math.hypot((b.first - a.first) * wide, (b.second - a.second) * wide * ratio) / 72f * 2.54f
                                     add("measure", style.penColor, listOf(a, b), text = String.format(java.util.Locale.US, "%.1f cm", cm))
                                 }
-                                // any area can be edited, even on a scanned page
-                                Tool.EditText -> read(rect[0], rect[1]) { pick(LineEdit(index, rect, it)) }
                                 else -> {
                                     val type = tool.name.lowercase()
                                     val color = style.lineColor
@@ -951,19 +1041,9 @@ private fun PageView(
                                 }
                             }
                         }
-                    ) { change, amount ->
+                    ) { change, _ ->
                         change.consume()
-                        val chosen = current
-                        val held = moving
-                        if (handle >= 0 && chosen != null) {
-                            val (x, y) = part(change.position)
-                            var (left, top) = chosen.corners.first()
-                            var (right, bottom) = chosen.corners.last()
-                            if (handle == 0) { left = minOf(x, right - 0.02f); top = minOf(y, bottom - 0.005f) }
-                            else { right = maxOf(x, left + 0.02f); bottom = maxOf(y, top + 0.005f) }
-                            chosen.corners = listOf(left to top, right to bottom)
-                        } else if (held != null) moving = held.first to (change.position - began)
-                        else line = line + change.position
+                        line = line + change.position
                     }
                 }
                 .pointerInput(tool, marks) {
@@ -1059,6 +1139,16 @@ private fun PageView(
                     }
                 }
             }
+            if (tool == Tool.EditText) editable.forEach { (_, corners) ->
+                val (a, b) = corners.first() to corners.last()
+                drawRect(
+                    Color(0x802563EB), Offset(a.first * size.width, a.second * size.height),
+                    Size((b.first - a.first) * size.width, (b.second - a.second) * size.height),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))
+                    )
+                )
+            }
             selection?.corners?.chunked(2)?.forEach { (a, b) ->
                 drawRect(
                     Color(0x6693C5FD), Offset(a.first * size.width, a.second * size.height),
@@ -1070,7 +1160,17 @@ private fun PageView(
                     line, Color(if (tool == Tool.Pen) style.penColor else style.lineColor).copy(alpha = if (tool == Tool.Pen) style.opacity else 0.4f),
                     size.width * style.width / 600f * (if (tool == Tool.Marker) 4 else 1)
                 )
-                else if (tool == Tool.Arrow || tool == Tool.Measure) drawLine(
+                else if (tool == Tool.Arrow || tool == Tool.Shape) {
+                    val a = line.first()
+                    val b = line.last()
+                    val wide = size.width * style.width / 600f
+                    drawOutlines(
+                        if (tool == Tool.Arrow) arrowOutlines(style.arrow, a.x, a.y, b.x, b.y, size.width / 40f + wide)
+                        else shapeOutlines(style.shape + if (style.filled) " fill" else "", a.x, a.y, b.x, b.y),
+                        Color(style.penColor).copy(alpha = style.opacity), wide
+                    )
+                }
+                else if (tool == Tool.Measure) drawLine(
                     Color(style.penColor), line.first(), line.last(), 2.dp.toPx()
                 )
                 else {
@@ -1105,7 +1205,7 @@ private fun PageView(
         AlertDialog(
             onDismissRequest = { opened = null },
             title = { Text("Page ${index + 1}") },
-            text = { Text(listOf(m.text, m.comment).filter { it.isNotEmpty() }.joinToString("\n\n").ifEmpty { "Mark" }) },
+            text = { Text(listOf(if (m.type == "shape" || m.type == "arrow") m.type.replaceFirstChar { it.uppercase() } else m.text, m.comment).filter { it.isNotEmpty() }.joinToString("\n\n").ifEmpty { "Mark" }) },
             confirmButton = { TextButton({ opened = null }) { Text("Close") } },
             dismissButton = { TextButton({ history.remove(app.db, m); app.changed(); opened = null }) { Text("Delete mark") } }
         )
@@ -1115,12 +1215,26 @@ private fun PageView(
 @Composable
 private fun StyleSheet(app: AppState, style: Style, done: () -> Unit) {
     val pen = style.tool == Tool.Pen || style.tool == Tool.Shape || style.tool == Tool.Text || style.tool == Tool.Arrow
-    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("${style.tool.label} settings", fontSize = 20.sp, fontWeight = FontWeight.Bold)
         if (style.tool == Tool.Stamp) {
-            Chips(stamps.map { it.first }, style.stamp) { style.stamp = it; done() }
+            Text("Size: ${(style.stampSize * 100).toInt()}%")
+            Slider(style.stampSize, { style.stampSize = it }, valueRange = 0.6f..2.5f)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(style.stampDate, { style.stampDate = it })
+                Text("Add today's date")
+            }
+            StampPicker(app.prefs, style.stamp) { style.stamp = it; done() }
             return@Column
         }
+        if (style.tool == Tool.Shape) {
+            KindPicker(shapeKinds, style.shape, arrow = false) { style.shape = it }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(style.filled, { style.filled = it })
+                Text("Fill inside")
+            }
+        }
+        if (style.tool == Tool.Arrow) KindPicker(arrowKinds, style.arrow, arrow = true) { style.arrow = it }
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
             (if (pen) penColors else highlightColors).forEach { c ->
                 val on = c == (if (pen) style.penColor else style.lineColor)

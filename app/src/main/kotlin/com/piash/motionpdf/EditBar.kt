@@ -122,7 +122,7 @@ private fun Letter(letter: String, on: Boolean, enabled: Boolean, click: () -> U
 fun EditBar(
     edit: LineEdit?, placing: Boolean, canUndo: Boolean, canRedo: Boolean,
     onUndo: () -> Unit, onRedo: () -> Unit, onAdd: () -> Unit, onApply: () -> Unit,
-    onDelete: () -> Unit, onCancel: () -> Unit, onClose: () -> Unit, onFind: () -> Unit
+    onDelete: () -> Unit, onCancel: () -> Unit, onClose: () -> Unit, onFind: () -> Unit, onStep: (Int) -> Unit
 ) {
     val focus = remember { FocusRequester() }
     val compact = LocalConfiguration.current.screenHeightDp < 500
@@ -152,19 +152,39 @@ fun EditBar(
         }
         if (edit == null) Muted(
             if (placing) "Tap the page where the new text should go."
-            else "Tap a line, or drag a box over words. Scroll with two fingers.",
+            else "Tap a line to edit it. Press and hold, then drag, to choose an area.",
             Modifier.padding(horizontal = 16.dp)
         )
         else if (edit.typing) {
             OutlinedTextField(
                 edit.text, { edit.text = it },
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp).focusRequester(focus),
-                maxLines = 3, placeholder = { Text("Type here") }
+                maxLines = 3, placeholder = { Text("Type here") },
+                trailingIcon = {
+                    if (edit.text.isNotEmpty()) IconButton({ edit.text = "" }) { Icon(Icons.close, "Clear the words") }
+                }
             )
             LaunchedEffect(edit) { focus.requestFocus() }
         } else Muted(
             if (edit.text.isBlank()) "(no text)" else edit.text.take(90), Modifier.padding(horizontal = 16.dp)
         )
+        if (edit != null && !edit.adding) Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton({ onStep(-1) }) { Text("◀ Previous line") }
+            Spacer(Modifier.weight(1f))
+            TextButton({
+                edit.text = edit.old
+                edit.color = 0
+                edit.scale = 1f
+                edit.family = 0
+                edit.bold = null
+                edit.italic = null
+                edit.underline = false
+                edit.strike = false
+                edit.align = 0
+            }, enabled = edit.changed) { Text("Reset") }
+            Spacer(Modifier.weight(1f))
+            TextButton({ onStep(1) }) { Text("Next line ▶") }
+        }
         val on = edit != null
         val written = edit != null && !edit.adding // added text has colour, size and bold only
         Row(

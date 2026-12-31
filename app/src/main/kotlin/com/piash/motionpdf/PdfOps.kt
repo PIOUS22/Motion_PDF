@@ -80,6 +80,29 @@ fun exportPdf(source: File, marks: List<Mark>, out: OutputStream, textImage: (PD
     }
 }
 
+/** Draws outlines given in points of the page as it appears on screen. */
+private fun PDPageContentStream.outlines(place: Place, parts: List<Outline>, width: Float, alpha: Float) {
+    setLineWidth(width)
+    parts.forEach { part ->
+        val points = part.points.map { place.at(it.first / place.width, it.second / place.height) }
+        if (part.fill > 0f) {
+            saveGraphicsState()
+            val state = PDExtendedGraphicsState()
+            state.nonStrokingAlphaConstant = alpha * part.fill
+            setGraphicsStateParameters(state)
+            path(points); closePath(); fill()
+            restoreGraphicsState()
+        }
+        if (part.line) {
+            setLineDashPattern(if (part.dashed) floatArrayOf(width * 3, width * 3) else floatArrayOf(), 0f)
+            path(points)
+            if (part.closed) closePath()
+            stroke()
+        }
+    }
+    setLineDashPattern(floatArrayOf(), 0f)
+}
+
 private fun PDPageContentStream.draw(
     doc: PDDocument, place: Place, m: Mark, textImage: (PDDocument, Mark) -> PDImageXObject?
 ) {
@@ -116,23 +139,16 @@ private fun PDPageContentStream.draw(
             lines.forEach { (a, c) -> line(a.first, (a.second + c.second) / 2, c.first, (a.second + c.second) / 2) }
         }
         "shape" -> lines.firstOrNull()?.let { (a, c) ->
-            setLineWidth(m.width * place.width)
-            path(corners(a, c)); closePath(); stroke()
+            val w = place.width
+            val h = place.height
+            outlines(place, shapeOutlines(m.text, a.first * w, a.second * h, c.first * w, c.second * h), m.width * w, alpha)
         }
         "arrow" -> if (m.points.size > 1) {
-            val width = m.width * place.width
-            setLineWidth(width)
-            val (x1, y1) = place.at(m.points[0].first, m.points[0].second)
-            val (x2, y2) = place.at(m.points[1].first, m.points[1].second)
-            val length = kotlin.math.hypot(x2 - x1, y2 - y1).coerceAtLeast(0.01f)
-            val ax = (x2 - x1) / length
-            val ay = (y2 - y1) / length
-            val head = place.width / 40f + width
-            path(listOf(x1 to y1, x2 to y2)); stroke()
-            path(listOf(
-                x2 - ax * head - ay * head / 2 to y2 - ay * head + ax * head / 2, x2 to y2,
-                x2 - ax * head + ay * head / 2 to y2 - ay * head - ax * head / 2
-            )); stroke()
+            val w = place.width
+            val h = place.height
+            val width = m.width * w
+            val (a, c) = m.points[0] to m.points[1]
+            outlines(place, arrowOutlines(m.text, a.first * w, a.second * h, c.first * w, c.second * h, w / 40f + width), width, alpha)
         }
         "image" -> lines.firstOrNull()?.let { (a, c) ->
             textImage(doc, m)?.let { image ->
@@ -169,14 +185,24 @@ private fun PDPageContentStream.draw(
             }
         }
         "stamp" -> lines.firstOrNull()?.let { (a, c) ->
-            setLineWidth(place.width / 220f)
-            path(corners(a, c)); closePath(); stroke()
+            val w = place.width
+            val h = place.height
+            outlines(
+                place, stampOutlines((-m.width).toInt() - 1, a.first * w, a.second * h, c.first * w, c.second * h, w / 130f),
+                w / 220f, alpha
+            )
             textImage(doc, m)?.let { image ->
-                val ix = (c.first - a.first) * 0.06f
-                val iy = (c.second - a.second) * 0.12f
-                val (ox, oy) = place.at(a.first + ix, c.second - iy)
-                val (rx, ry) = place.at(c.first - ix, c.second - iy)
-                val (ux, uy) = place.at(a.first + ix, a.second + iy)
+                // the words keep their shape, centred inside the border
+                val boxWide = (c.first - a.first) * w
+                val boxHigh = (c.second - a.second) * h
+                val fit = minOf(boxWide * 0.84f / image.width, boxHigh * 0.7f / image.height)
+                val halfX = image.width * fit / w / 2
+                val halfY = image.height * fit / h / 2
+                val midX = (a.first + c.first) / 2
+                val midY = (a.second + c.second) / 2
+                val (ox, oy) = place.at(midX - halfX, midY + halfY)
+                val (rx, ry) = place.at(midX + halfX, midY + halfY)
+                val (ux, uy) = place.at(midX - halfX, midY - halfY)
                 drawImage(image, Matrix(rx - ox, ry - oy, ux - ox, uy - oy, ox, oy))
             }
         }

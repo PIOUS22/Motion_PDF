@@ -104,5 +104,8 @@ Inter font by The Inter Project Authors, SIL Open Font License 1.1.
 
 - **Edit text** opens a bottom bar: keyboard, add text, font, size, bold, italic, underline, strikethrough and colour. Tap a line or drag a box, change it, then **Apply**.
 - **Stamp** places APPROVED, DRAFT and similar marks. **Measure** shows the length between two points on the page.
+- **Shape** offers 8 shapes, outlined or filled. **Arrow** offers 7 styles. Tap the tool to choose.
+- **Stamp** also saves your own stamps (words, color, border), with an optional date and size. Drag a stamp to move it.
+- In **Edit text**, lines have dashed boxes: tap to edit, scroll with one finger, press and hold then drag for an area.
 - Full screen keeps all tools (**Hide tools** gives a clean page). Sideways, the bars are joined so the page stays large.
 - Added text and stamps can be dragged while **Edit text** is selected.

@@ -12,6 +12,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -124,6 +125,22 @@ fun DrawScope.stroke(points: List<Offset>, color: Color, width: Float) {
     drawPath(path, color, style = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round))
 }
 
+fun DrawScope.drawOutlines(parts: List<Outline>, color: Color, width: Float) {
+    parts.forEach { part ->
+        val path = Path()
+        path.moveTo(part.points[0].first, part.points[0].second)
+        part.points.drop(1).forEach { path.lineTo(it.first, it.second) }
+        if (part.closed) path.close()
+        if (part.fill > 0f) drawPath(path, color.copy(alpha = color.alpha * part.fill))
+        if (part.line) drawPath(
+            path, color, style = Stroke(
+                width, cap = StrokeCap.Round, join = StrokeJoin.Round,
+                pathEffect = if (part.dashed) PathEffect.dashPathEffect(floatArrayOf(width * 3, width * 3)) else null
+            )
+        )
+    }
+}
+
 fun DrawScope.drawMark(m: Mark, measurer: TextMeasurer) {
     val p = m.points.map { Offset(it.first * size.width, it.second * size.height) }
     if (p.isEmpty()) return
@@ -140,16 +157,10 @@ fun DrawScope.drawMark(m: Mark, measurer: TextMeasurer) {
         "strike" -> lines.forEach { (s, e) ->
             drawLine(color, Offset(s.x, (s.y + e.y) / 2), Offset(e.x, (s.y + e.y) / 2), line * 1.5f)
         }
-        "shape" -> drawRect(color, a, Size(b.x - a.x, b.y - a.y), style = Stroke(m.width * size.width))
+        "shape" -> if (p.size > 1) drawOutlines(shapeOutlines(m.text, a.x, a.y, b.x, b.y), color, m.width * size.width)
         "arrow" -> if (p.size > 1) {
             val width = m.width * size.width
-            drawLine(color, a, b, width, StrokeCap.Round)
-            val length = (b - a).getDistance().coerceAtLeast(1f)
-            val along = (b - a) / length
-            val across = Offset(-along.y, along.x)
-            val head = size.width / 40f + width
-            drawLine(color, b, b - along * head + across * (head / 2), width, StrokeCap.Round)
-            drawLine(color, b, b - along * head - across * (head / 2), width, StrokeCap.Round)
+            drawOutlines(arrowOutlines(m.text, a.x, a.y, b.x, b.y, size.width / 40f + width), color, width)
         }
         "image" -> if (p.size > 1) picture(m.text)?.let {
             drawImage(
@@ -172,7 +183,8 @@ fun DrawScope.drawMark(m: Mark, measurer: TextMeasurer) {
         )
         "stamp" -> if (p.size > 1) {
             val box = Size(b.x - a.x, b.y - a.y)
-            drawRect(color, a, box, style = Stroke(size.width / 220f))
+            // width is below zero for bold text, and also says which border: -1 box, -2 rounded and so on
+            drawOutlines(stampOutlines((-m.width).toInt() - 1, a.x, a.y, b.x, b.y, size.width / 130f), color, size.width / 220f)
             fun layout(px: Float) = measurer.measure(m.text, TextStyle(color = color, fontSize = px.toSp(), fontWeight = FontWeight.Bold))
             val tall = box.height * 0.6f
             var label = layout(tall)

@@ -25,15 +25,34 @@ fun lineAt(words: List<Word>, x: Float, y: Float): Pair<String, List<Pair<Float,
         .minByOrNull { below(it) * 4 + beside(it) } ?: return null
     val height = hit.bottom - hit.top
     val row = words.filter { abs(it.bottom - hit.bottom) < height / 2 }.sortedBy { it.left }
-    // a wide gap means another column
+    return joined(columns(row, height).first { part -> part.any { it === hit } })
+}
+
+/** A wide gap means another column. */
+private fun columns(row: List<Word>, height: Float): List<List<Word>> {
     val parts = mutableListOf(mutableListOf(row.first()))
     row.drop(1).forEach {
         if (it.left - parts.last().last().right > height * 2) parts.add(mutableListOf(it)) else parts.last().add(it)
     }
-    val line = parts.first { part -> part.any { it === hit } }
-    return line.joinToString(" ") { it.text } to listOf(
-        line.minOf { it.left } to line.minOf { it.top }, line.maxOf { it.right } to line.maxOf { it.bottom }
-    )
+    return parts
+}
+
+private fun joined(line: List<Word>) = line.joinToString(" ") { it.text } to listOf(
+    line.minOf { it.left } to line.minOf { it.top }, line.maxOf { it.right } to line.maxOf { it.bottom }
+)
+
+/** Every line on the page, from top to bottom, cut the same way as a tapped one. */
+fun linesOf(words: List<Word>): List<Pair<String, List<Pair<Float, Float>>>> {
+    val rows = mutableListOf<MutableList<Word>>()
+    words.sortedBy { it.bottom }.forEach { w ->
+        val first = rows.lastOrNull()?.first()
+        if (first != null && w.bottom - first.bottom < (first.bottom - first.top) / 2) rows.last().add(w)
+        else rows.add(mutableListOf(w))
+    }
+    return rows.flatMap { row ->
+        val sorted = row.sortedBy { it.left }
+        columns(sorted, sorted.first().bottom - sorted.first().top).map { joined(it) }
+    }
 }
 
 /** A box drawn by hand, cut into rows so that longer text wraps like a paragraph. */
