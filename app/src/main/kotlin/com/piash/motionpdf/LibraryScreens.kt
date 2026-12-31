@@ -151,6 +151,24 @@ private fun Action(icon: ImageVector, label: String, modifier: Modifier, onClick
     }
 }
 
+/** The plus button: bring in a file, or start a new Word document. */
+@Composable
+fun AddButton(app: AppState, add: () -> Unit) {
+    val context = LocalContext.current
+    var open by remember { mutableStateOf(false) }
+    var naming by remember { mutableStateOf(false) }
+    val addFolder = rememberFolderImport(app)
+    Box {
+        RoundButton(Icons.plus, "Add file") { open = true }
+        DropdownMenu(open, { open = false }) {
+            DropdownMenuItem({ Text(t("Add file")) }, { open = false; add() })
+            DropdownMenuItem({ Text(t("Add folder")) }, { open = false; addFolder() })
+            DropdownMenuItem({ Text(t("New Word document")) }, { open = false; naming = true })
+        }
+    }
+    if (naming) Ask("New Word document", listOf("Name"), onDismiss = { naming = false }) { createWord(app, context, it[0]) }
+}
+
 @Composable
 fun HomeScreen(app: AppState) {
     val docs = remember(app.version) { app.db.docs() }
@@ -172,7 +190,7 @@ fun HomeScreen(app: AppState) {
                 Text(t(greeting), fontSize = 16.sp)
                 Text(name, fontSize = 28.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            RoundButton(Icons.plus, "Add file", add)
+            AddButton(app, add)
             Spacer(Modifier.width(8.dp))
             RoundButton(Icons.sun, "Theme") {
                 val next = if (dark) "Light" else "Dark"
@@ -261,10 +279,12 @@ fun LibraryScreen(app: AppState) {
     var removing by remember { mutableStateOf("") }
     var held by remember { mutableStateOf<Doc?>(null) }
     var menu by remember { mutableStateOf(false) }
+    var naming by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val docs = remember(app.version) { app.db.docs() }
     val folders = remember(app.version) { app.db.folders() }
     val add = rememberImport(app, current)
+    val addFolder = rememberFolderImport(app, current)
     fun up() { current = current.substringBeforeLast('/', "") }
     BackHandler(current.isNotEmpty() || selecting) {
         if (selecting) { selecting = false; picked = emptySet() } else up()
@@ -287,12 +307,15 @@ fun LibraryScreen(app: AppState) {
                 RoundButton(Icons.more, "More") { menu = true }
                 DropdownMenu(menu, { menu = false }) {
                     DropdownMenuItem({ Text(t("Add file")) }, { menu = false; add() })
+                    DropdownMenuItem({ Text(t("Add folder")) }, { menu = false; addFolder() })
+                    DropdownMenuItem({ Text(t("New Word document")) }, { menu = false; naming = true })
                     DropdownMenuItem({ Text(t("Recent")) }, { menu = false; app.go(Route.Recent()) })
                     DropdownMenuItem({ Text(t("Search")) }, { menu = false; app.go(Route.Find) })
                 }
             }
         }
     ) {
+        if (naming) Ask("New Word document", listOf("Name"), onDismiss = { naming = false }) { createWord(app, context, it[0]) }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("Name", "Date", "Type", "Size").forEach {
                 val choose = { sort = it; app.prefs.edit().putString("sort", it).apply() }
@@ -301,6 +324,7 @@ fun LibraryScreen(app: AppState) {
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Secondary("New folder") { creating = true }
+            Secondary("Add folder", onClick = addFolder)
             Secondary(if (grid) "List view" else "Grid view") { grid = !grid; app.prefs.edit().putBoolean("grid", grid).apply() }
             Secondary(if (selecting) "Cancel" else "Select") { if (selecting) done() else selecting = true }
         }

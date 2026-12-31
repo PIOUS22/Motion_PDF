@@ -59,6 +59,7 @@ fun writeMarked(context: Context, app: AppState, doc: Doc, out: java.io.OutputSt
         exportPdf(source, app.db.marks(doc.id), out) { pdf, mark ->
             val picture = when (mark.type) {
                 "replace" -> patchBitmap(mark, pages.ratio(mark.page))
+                "box", "table" -> boxBitmap(mark, pages.ratio(mark.page))
                 "image" -> android.graphics.BitmapFactory.decodeFile(File(pdfDir(context), mark.text).path)
                 else -> textBitmap(mark)
             }

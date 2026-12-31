@@ -104,6 +104,12 @@ Inter font by The Inter Project Authors, SIL Open Font License 1.1.
 
 - **Edit text** opens a bottom bar: keyboard, add text, font, size, bold, italic, underline, strikethrough and colour. Tap a line or drag a box, change it, then **Apply**.
 - **Stamp** places APPROVED, DRAFT and similar marks. **Measure** shows the length between two points on the page.
+- **Move** selects shapes, arrows, stamps, signatures, pictures, drawings, text boxes and tables: drag, resize, duplicate, delete.
+- **Text box** and **Table**: drag on the page to draw one. Edit it later with Move.
+- **Word**: plus button, New Word document; or open a .docx and tap the pencil. Paragraphs, headings, B/I/U, size,
+  alignment and tables. Pictures, headers and page setup in existing files are kept. Formatting is per paragraph.
+- **Add folder** (plus button or Files): copies every PDF, Word, Excel, PowerPoint and picture file of a phone folder,
+  keeping the folder's name and subfolders. Adding it again brings only new files. Up to 500 files at a time.
 - **Shape** offers 8 shapes, outlined or filled. **Arrow** offers 7 styles. Tap the tool to choose.
 - **Stamp** also saves your own stamps (words, color, border), with an optional date and size. Drag a stamp to move it.
 - In **Edit text**, lines have dashed boxes: tap to edit, scroll with one finger, press and hold then drag for an area.

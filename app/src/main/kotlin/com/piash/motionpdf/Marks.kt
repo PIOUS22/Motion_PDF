@@ -39,6 +39,13 @@ private fun picture(name: String): ImageBitmap? = pictures.get(name) ?: pictureF
     BitmapFactory.decodeFile(java.io.File(folder, name).path)?.asImageBitmap()?.also { pictures.put(name, it) }
 }
 
+/** Text boxes and tables are drawn once and kept until they change. */
+private fun boxPicture(m: Mark, ratio: Float): ImageBitmap? {
+    val (from, to) = bounds(m) ?: return null
+    val key = "${m.type}|${m.color}|${m.width}|${to.first - from.first}|${to.second - from.second}|$ratio|${m.text}"
+    return pictures.get(key) ?: boxBitmap(m, ratio)?.asImageBitmap()?.also { pictures.put(key, it) }
+}
+
 /** Undo and redo for one document. Lasts until the app is closed. */
 class History {
     private val done = mutableStateListOf<Change>()
@@ -163,6 +170,12 @@ fun DrawScope.drawMark(m: Mark, measurer: TextMeasurer) {
             drawOutlines(arrowOutlines(m.text, a.x, a.y, b.x, b.y, size.width / 40f + width), color, width)
         }
         "image" -> if (p.size > 1) picture(m.text)?.let {
+            drawImage(
+                it, dstOffset = IntOffset(minOf(a.x, b.x).toInt(), minOf(a.y, b.y).toInt()),
+                dstSize = IntSize(abs(b.x - a.x).toInt().coerceAtLeast(1), abs(b.y - a.y).toInt().coerceAtLeast(1))
+            )
+        }
+        "box", "table" -> if (p.size > 1) boxPicture(m, size.height / size.width)?.let {
             drawImage(
                 it, dstOffset = IntOffset(minOf(a.x, b.x).toInt(), minOf(a.y, b.y).toInt()),
                 dstSize = IntSize(abs(b.x - a.x).toInt().coerceAtLeast(1), abs(b.y - a.y).toInt().coerceAtLeast(1))

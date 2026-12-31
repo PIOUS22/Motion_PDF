@@ -83,6 +83,7 @@ fun ViewerScreen(app: AppState, id: Long) {
         }
     }
     Screen(d.fileName, onBack = app::back, scroll = false, actions = {
+        if (d.kind == Kind.Word) RoundButton(Icons.edit, "Edit") { app.go(Route.WordEdit(id)) }
         Box {
             RoundButton(Icons.more, "More") { menu = true }
             DropdownMenu(menu, { menu = false }) {

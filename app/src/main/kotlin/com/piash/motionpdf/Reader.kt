@@ -81,13 +81,14 @@ private enum class Tool(val label: String, val icon: ImageVector) {
     Strike("Strike", Icons.strike), Pen("Draw", Icons.pen), Marker("Marker", Icons.marker),
     Eraser("Eraser", Icons.eraser), Shape("Shape", Icons.shape), Text("Text", Icons.text), Note("Note", Icons.note),
     Stamp("Stamp", Icons.stamp), Measure("Measure", Icons.measure), Comment("Comment", Icons.addText),
-    Arrow("Arrow", Icons.arrow), Image("Image", Icons.image)
+    Arrow("Arrow", Icons.arrow), Image("Image", Icons.image), Move("Move", Icons.move), Box("Text box", Icons.textBox),
+    Table("Table", Icons.table)
 }
 
 /** The tools of the Annotate screen, in the order of the design. */
 private val annotations = listOf(
-    Tool.Highlight, Tool.Underline, Tool.Strike, Tool.Note, Tool.Comment, Tool.Pen, Tool.Shape, Tool.Arrow,
-    Tool.Stamp, Tool.Marker, Tool.Text, Tool.Measure, Tool.Eraser
+    Tool.Move, Tool.Highlight, Tool.Underline, Tool.Strike, Tool.Pen, Tool.Shape, Tool.Arrow, Tool.Stamp,
+    Tool.Box, Tool.Table, Tool.Text, Tool.Note, Tool.Comment, Tool.Marker, Tool.Measure, Tool.Eraser
 )
 
 
@@ -311,6 +312,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
         selection = null
         edit = null
         placing = false
+        picture = null
         if (style.tool == t && t in listOf(Tool.Highlight, Tool.Underline, Tool.Strike, Tool.Pen, Tool.Shape, Tool.Marker, Tool.Text, Tool.Stamp, Tool.Arrow, Tool.Comment))
             sheet = "style"
         else {
@@ -446,6 +448,9 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                 Tool.Comment -> "Drag over words to comment on them."
                 Tool.Arrow -> "Drag from the start to the point of the arrow."
                 Tool.Image -> "Tap a picture to choose it. Drag to move it, or drag its corner to resize."
+                Tool.Move -> "Tap a shape, arrow, stamp, signature or box. Drag to move it, or drag a round handle to resize."
+                Tool.Box -> "Drag on the page to draw a text box."
+                Tool.Table -> "Drag on the page to draw a table. Tap a table to type in it."
                 else -> ""
             }
             if (hint.isNotEmpty()) Muted(hint, Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
@@ -507,7 +512,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                 ) {
                     val width = maxWidth * zoom
                     val px = with(LocalDensity.current) { width.toPx() }.toInt().coerceIn(1, 2200)
-                    val free = style.tool == Tool.Select || style.tool == Tool.EditText // one finger scrolls
+                    val free = style.tool in listOf(Tool.Select, Tool.EditText, Tool.Move) // one finger scrolls
                     val view: @Composable (Int) -> Unit = { i ->
                         PageView(
                             app, pdf, file, words, history, id, i, px, tint, marks.filter { it.page == i }, style,
@@ -559,6 +564,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
             ) else if (imaging) ImageBar(app, pdf, history, id, page, marks.firstOrNull { it.id == picture }) { picture = it }
             else if (annotating) Column(Modifier.background(MaterialTheme.colorScheme.surface)) {
                 HorizontalDivider()
+                if (style.tool == Tool.Move) ObjectBar(app, history, marks.firstOrNull { it.id == picture }) { picture = it }
                 @Composable
                 fun Item(item: Tool, modifier: Modifier) {
                     val on = style.tool == item
@@ -575,10 +581,10 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                 }
                 if (compact) Row(Modifier.horizontalScroll(rememberScrollState())) {
                     annotations.forEach { Item(it, Modifier.widthIn(min = 64.dp)) }
-                } else annotations.chunked(5).forEach { row ->
+                } else annotations.chunked(6).forEach { row ->
                     Row(Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) {
                         row.forEach { Item(it, Modifier.weight(1f)) }
-                        repeat(5 - row.size) { Spacer(Modifier.weight(1f)) }
+                        repeat(6 - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             } else {
@@ -611,6 +617,9 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                 Triple("Annotate", Icons.pen, { annotating = true; style.tool = Tool.Highlight }),
                 Triple("Text", Icons.text, { style.tool = Tool.EditText }),
                 Triple("Image", Icons.image, { style.tool = Tool.Image }),
+                Triple("Move", Icons.move, { annotating = true; style.tool = Tool.Move }),
+                Triple("Text box", Icons.textBox, { annotating = true; style.tool = Tool.Box }),
+                Triple("Table", Icons.table, { annotating = true; style.tool = Tool.Table }),
                 Triple("Undo", Icons.undo, { undo() }),
                 Triple("Signature", Icons.edit, { app.go(Route.Sign(id, page)) }),
                 Triple("Pages", Icons.pages, { app.go(Route.Pages(id)) }),
@@ -637,6 +646,7 @@ fun ReaderScreen(app: AppState, id: Long, startPage: Int) {
                             }
                         }
                     }
+                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
@@ -806,6 +816,9 @@ private fun PageView(
     val chosenPicture by rememberUpdatedState(picture)
     val choosePicture by rememberUpdatedState(onPicture)
     var stretching by remember { mutableStateOf(false) }
+    var grabbed by remember { mutableIntStateOf(-1) } // the handle of the object being resized
+    var boxed by remember { mutableStateOf<Mark?>(null) } // a text box or table being typed in
+    var newTable by remember { mutableStateOf<List<Pair<Float, Float>>?>(null) }
     var commenting by remember { mutableStateOf<Pair<List<Pair<Float, Float>>, String>?>(null) }
     val patches = remember(marks, ratio) {
         marks.filter { it.type == "replace" }.mapNotNull { m -> patchBitmap(m, ratio)?.let { m to it.asImageBitmap() } }
@@ -866,6 +879,18 @@ private fun PageView(
                         val y = at.y / size.height
                         val hit = marks.lastOrNull { touches(it, x, y) }
                         onSelect(null)
+                        if (tool == Tool.Move) {
+                            val own = marks.lastOrNull { movable(it) && touches(it, x, y) }
+                            // a second tap on a box or table opens it
+                            if (own != null && own.id == chosenPicture && (own.type == "box" || own.type == "table")) boxed = own
+                            choosePicture(own?.id)
+                            return@detectTapGestures
+                        }
+                        if (tool == Tool.Table || tool == Tool.Box) {
+                            val own = marks.lastOrNull { it.type == (if (tool == Tool.Box) "box" else "table") && touches(it, x, y) }
+                            if (own != null) boxed = own
+                            return@detectTapGestures
+                        }
                         when (tool) {
                             Tool.Eraser -> if (hit != null) { history.remove(app.db, hit); app.changed() }
                             Tool.Text -> typing = Offset(x, y)
@@ -916,6 +941,39 @@ private fun PageView(
                             to = Offset(change.position.x / size.width, change.position.y / size.height)
                         }
                     )
+                }
+                .pointerInput(tool, marks) {
+                    if (tool != Tool.Move) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        fun near(p: Pair<Float, Float>) =
+                            (Offset(p.first * size.width, p.second * size.height) - down.position).getDistance() < 28.dp.toPx()
+                        val x = down.position.x / size.width
+                        val y = down.position.y / size.height
+                        val own = marks.firstOrNull { it.id == chosenPicture }
+                        val end = if (own == null) -1 else handles(own).indexOfFirst { near(it) }
+                        val hit = if (end >= 0) own else marks.lastOrNull { movable(it) && touches(it, x, y) }
+                        if (hit == null) return@awaitEachGesture // nothing here, so the page scrolls
+                        began = down.position
+                        grabbed = end
+                        var moved = false
+                        val finished = drag(down.id) { change ->
+                            if (!moved && (change.position - down.position).getDistance() < viewConfiguration.touchSlop) return@drag
+                            change.consume()
+                            if (!moved) choosePicture(hit.id)
+                            moved = true
+                            moving = hit to (change.position - began)
+                        }
+                        val held = moving
+                        moving = null
+                        if (held != null && finished) {
+                            val (m, by) = held
+                            val changed = shifted(m, grabbed, by.x / size.width, by.y / size.height)
+                            choosePicture(history.swap(app.db, m, changed))
+                            app.changed()
+                        }
+                        grabbed = -1
+                    }
                 }
                 .pointerInput(tool, words) {
                     // press and hold, then drag, to choose any area, even on a scanned page
@@ -1000,7 +1058,7 @@ private fun PageView(
                     }
                 }
                 .pointerInput(tool, words, marks) {
-                    if (tool in listOf(Tool.Select, Tool.EditText, Tool.Eraser, Tool.Text, Tool.Note, Tool.Stamp, Tool.Image)) return@pointerInput
+                    if (tool in listOf(Tool.Select, Tool.EditText, Tool.Eraser, Tool.Text, Tool.Note, Tool.Stamp, Tool.Image, Tool.Move)) return@pointerInput
                     fun part(at: Offset) = (at.x / size.width).coerceIn(0f, 1f) to (at.y / size.height).coerceIn(0f, 1f)
                     fun read(a: Pair<Float, Float>, b: Pair<Float, Float>, then: (String) -> Unit) = scope.launch {
                         val text = withContext(Dispatchers.IO) {
@@ -1028,6 +1086,17 @@ private fun PageView(
                                 Tool.Shape -> add("shape", pen, rect, thick, style.shape + if (style.filled) " fill" else "")
                                 Tool.Arrow -> add("arrow", pen, listOf(a, b), thick, style.arrow)
                                 Tool.Comment -> read(rect[0], rect[1]) { commenting = rect to it }
+                                Tool.Box, Tool.Table -> {
+                                    // never too small to hold a word
+                                    val (from, to) = rect[0] to rect[1]
+                                    val wide = maxOf(to.first - from.first, 0.2f)
+                                    val high = maxOf(to.second - from.second, (if (tool == Tool.Table) 0.12f else 0.05f) / ratio)
+                                    val left = from.first.coerceAtMost(1f - wide)
+                                    val top = from.second.coerceAtMost((1f - high).coerceAtLeast(0f))
+                                    val box = listOf(left to top, left + wide to top + high)
+                                    if (tool == Tool.Table) newTable = box
+                                    else boxed = Mark(0, doc, index, "box", 0xFF0F172A.toInt(), 1f, box, TextBoxData(true, 0, "").encode(), "")
+                                }
                                 Tool.Measure -> {
                                     // page sizes are in points, 72 to an inch
                                     val wide = pdf.width(index)
@@ -1087,7 +1156,10 @@ private fun PageView(
             marks.filter { it.type != "replace" }.forEach { m ->
                 val held = moving
                 if (held == null || held.first.id != m.id) drawMark(m, measurer)
-                else drawMark(dragged(m, held.second.x / size.width, held.second.y / size.height), measurer)
+                else drawMark(
+                    if (tool == Tool.Move) shifted(m, grabbed, held.second.x / size.width, held.second.y / size.height)
+                    else dragged(m, held.second.x / size.width, held.second.y / size.height), measurer
+                )
             }
             if (tool == Tool.Image) marks.firstOrNull { it.id == picture && it.points.size > 1 }?.let { m ->
                 val held = moving
@@ -1101,6 +1173,19 @@ private fun PageView(
                     )
                 )
                 drawCircle(Color(0xFF00838F), 8.dp.toPx(), b)
+            }
+            if (tool == Tool.Move) marks.firstOrNull { it.id == picture }?.let { m ->
+                val held = moving
+                val shown = if (held != null && held.first.id == m.id) shifted(m, grabbed, held.second.x / size.width, held.second.y / size.height) else m
+                val (a, b) = area(shown, ratio)
+                drawRect(
+                    Color(0xFF00838F), Offset(a.first * size.width, a.second * size.height),
+                    Size((b.first - a.first) * size.width, (b.second - a.second) * size.height),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        2.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f))
+                    )
+                )
+                handles(shown).forEach { drawCircle(Color(0xFF00838F), 8.dp.toPx(), Offset(it.first * size.width, it.second * size.height)) }
             }
             preview?.let { (m, picture) ->
                 val (a, b) = bounds(m) ?: return@let
@@ -1190,6 +1275,21 @@ private fun PageView(
             }
         }
     }
+    boxed?.let { m ->
+        fun keep(changed: Mark) {
+            if (m.id == 0L) choosePicture(history.add(app.db, changed)) else choosePicture(history.swap(app.db, m, changed))
+            app.changed()
+        }
+        if (m.type == "table") TableDialog(m, { boxed = null }, ::keep) else TextBoxDialog(m, { boxed = null }, ::keep)
+    }
+    newTable?.let { box ->
+        Ask("New table", listOf("Rows", "Columns"), listOf("3", "3"), onDismiss = { newTable = null }) {
+            val rows = it[0].toIntOrNull()?.coerceIn(1, 40)
+            val columns = it[1].toIntOrNull()?.coerceIn(1, 10)
+            if (rows == null || columns == null) toast(context, "Type numbers for rows and columns")
+            else boxed = Mark(0, doc, index, "table", 0xFF0F172A.toInt(), 1f, box, TableData(rows, columns, emptyList()).encode(), "")
+        }
+    }
     typing?.let { at ->
         Ask("Add text", listOf("Text"), onDismiss = { typing = null }) {
             if (it[0].isNotEmpty()) add("text", style.penColor, listOf(at.x to at.y), text = it[0])
@@ -1205,7 +1305,7 @@ private fun PageView(
         AlertDialog(
             onDismissRequest = { opened = null },
             title = { Text("Page ${index + 1}") },
-            text = { Text(listOf(if (m.type == "shape" || m.type == "arrow") m.type.replaceFirstChar { it.uppercase() } else m.text, m.comment).filter { it.isNotEmpty() }.joinToString("\n\n").ifEmpty { "Mark" }) },
+            text = { Text(listOf(when (m.type) { "shape", "arrow", "table" -> m.type.replaceFirstChar { it.uppercase() }; "box" -> textBoxData(m.text).words; else -> m.text }, m.comment).filter { it.isNotEmpty() }.joinToString("\n\n").ifEmpty { "Mark" }) },
             confirmButton = { TextButton({ opened = null }) { Text("Close") } },
             dismissButton = { TextButton({ history.remove(app.db, m); app.changed(); opened = null }) { Text("Delete mark") } }
         )

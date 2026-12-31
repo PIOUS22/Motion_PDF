@@ -150,7 +150,7 @@ private fun PDPageContentStream.draw(
             val (a, c) = m.points[0] to m.points[1]
             outlines(place, arrowOutlines(m.text, a.first * w, a.second * h, c.first * w, c.second * h, w / 40f + width), width, alpha)
         }
-        "image" -> lines.firstOrNull()?.let { (a, c) ->
+        "image", "box", "table" -> lines.firstOrNull()?.let { (a, c) ->
             textImage(doc, m)?.let { image ->
                 val left = minOf(a.first, c.first)
                 val right = maxOf(a.first, c.first)
@@ -291,7 +291,7 @@ fun buildPdf(plan: List<PagePlan>, target: File) {
 fun turned(m: Mark, turn: Int): Mark {
     var points = m.points
     repeat((turn / 90) % 4) { points = points.map { (x, y) -> 1 - y to x } }
-    if (m.type == "highlight" || m.type == "underline" || m.type == "strike" || m.type == "shape" || m.type == "replace" || m.type == "stamp") {
+    if (m.type == "highlight" || m.type == "underline" || m.type == "strike" || m.type == "shape" || m.type == "replace" || m.type == "stamp" || m.type == "box" || m.type == "table") {
         points = points.chunked(2).flatMap { pair ->
             val a = pair.first()
             val b = pair.last()
