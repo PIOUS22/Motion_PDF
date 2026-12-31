@@ -276,6 +276,7 @@ fun LibraryScreen(app: AppState) {
     var moving by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var folderHeld by remember { mutableStateOf("") }
+    var renamingFolder by remember { mutableStateOf("") }
     var removing by remember { mutableStateOf("") }
     var held by remember { mutableStateOf<Doc?>(null) }
     var menu by remember { mutableStateOf(false) }
@@ -317,6 +318,7 @@ fun LibraryScreen(app: AppState) {
         }
     ) {
         if (naming) Ask("New Word document", listOf("Name"), onDismiss = { naming = false }) { createWord(app, context, it[0]) }
+        if (current.isEmpty() && !selecting) Primary("Phone storage (file manager)", Modifier.fillMaxWidth()) { app.go(Route.Storage) }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("Name", "Date", "Type", "Size").forEach {
                 val choose = { sort = it; app.prefs.edit().putString("sort", it).apply() }
@@ -423,10 +425,12 @@ fun LibraryScreen(app: AppState) {
         val options = listOfNotNull(
             if (path in favorite) "Remove from favorites" else "Add to favorites",
             if (path in linkedFolders(app)) "Stop syncing with phone" else null,
+            "Rename folder",
             "Delete folder"
         )
         Choose(path.substringAfterLast('/'), options, { folderHeld = "" }) {
             if (it == "Delete folder") removing = path
+            else if (it == "Rename folder") renamingFolder = path
             else if (it == "Stop syncing with phone") {
                 stopSyncing(app, path)
                 toast(context, "The files stay here and no longer follow the phone")
@@ -435,6 +439,19 @@ fun LibraryScreen(app: AppState) {
                 app.prefs.edit().putStringSet("favFolders", if (path in favorite) favorite - path else favorite + path).apply()
                 app.changed()
             }
+        }
+    }
+    if (renamingFolder.isNotEmpty()) {
+        val path = renamingFolder
+        Ask("Rename folder", listOf("Name"), listOf(path.substringAfterLast('/')), onDismiss = { renamingFolder = "" }) {
+            val name = it[0].replace("/", " ").trim()
+            val parent = path.substringBeforeLast('/', "")
+            val to = if (parent.isEmpty()) name else "$parent/$name"
+            if (name.isEmpty() || to == path) return@Ask
+            if (to in folders) return@Ask toast(context, "That name is taken")
+            // the next sync would bring the old name back
+            if (linkedFolders(app).any { path.startsWith("$it/") }) return@Ask toast(context, "This folder follows the phone. Rename it on the phone")
+            renameFolder(app, path, to)
         }
     }
     if (removing.isNotEmpty()) Confirm(

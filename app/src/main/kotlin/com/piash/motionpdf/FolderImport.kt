@@ -117,6 +117,22 @@ fun stopSyncing(app: AppState, path: String) {
     saveLinks(app, links)
 }
 
+/** Renames a folder of the app, with everything in it. A linked phone folder stays linked. */
+fun renameFolder(app: AppState, from: String, to: String) {
+    fun moved(path: String) = if (path == from || path.startsWith("$from/")) to + path.removePrefix(from) else path
+    app.db.folders().filter { it == from || it.startsWith("$from/") }.forEach {
+        app.db.addFolder(moved(it))
+        app.db.writableDatabase.execSQL("DELETE FROM folders WHERE name=?", arrayOf(it))
+    }
+    app.db.docs().filter { it.folder == from || it.folder.startsWith("$from/") }.forEach {
+        app.db.update("docs", it.id, "folder" to moved(it.folder))
+    }
+    saveLinks(app, loadLinks(app).map { Link(it.tree, moved(it.path), it.entries, it.folders.map(::moved).toSet()) })
+    val favorite = app.prefs.getStringSet("favFolders", emptySet()).orEmpty()
+    app.prefs.edit().putStringSet("favFolders", favorite.map(::moved).toSet()).apply()
+    app.changed()
+}
+
 /** Whether the person has done something with this copy that must not be thrown away. */
 private fun touched(context: Context, app: AppState, d: Doc, e: Entry): Boolean {
     val copy = File(pdfDir(context), d.file)

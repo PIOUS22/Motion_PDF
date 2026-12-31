@@ -113,6 +113,9 @@ Inter font by The Inter Project Authors, SIL Open Font License 1.1.
   The app folder then follows the phone folder each time you return to the app: new, changed, renamed and deleted
   files. One way only (phone to app). A copy you edited or marked is never overwritten or deleted.
   Press and hold the folder to stop syncing.
+- **Phone storage** (Files tab): file manager for the phone and memory card. Needs "All files access".
+  Copy, cut, paste, rename, delete (Trash with restore, or forever), new folder or text file, search, sort, hidden
+  files, favorites, details, share, open with, ZIP and extract. PDF and Office files open as a copy in the library.
 - **Shape** offers 8 shapes, outlined or filled. **Arrow** offers 7 styles. Tap the tool to choose.
 - **Stamp** also saves your own stamps (words, color, border), with an optional date and size. Drag a stamp to move it.
 - In **Edit text**, lines have dashed boxes: tap to edit, scroll with one finger, press and hold then drag for an area.

@@ -65,6 +65,7 @@ sealed interface Route {
     data class NoteEdit(val note: Long, val doc: Long = 0, val page: Int = 0, val draw: Boolean = false, val text: String = "") : Route
     data class Pages(val doc: Long) : Route
     data class WordEdit(val doc: Long) : Route
+    data object Storage : Route
     data class Tools(val doc: Long) : Route
     data class Account(val page: String) : Route
     data class Admin(val tab: String) : Route
@@ -317,6 +318,7 @@ private fun Main(app: AppState) {
         val pane = tablet && (route == Route.Home || route == Route.Library || route == Route.Favorites || route is Route.Recent)
         SideEffect { app.wide = pane }
         FolderProgress()
+        FileJobProgress()
         Row(Modifier.fillMaxSize()) {
             if (rail) Rail(app)
             Column(Modifier.weight(1f).fillMaxHeight()) {
@@ -369,6 +371,7 @@ private fun Main(app: AppState) {
                             is Route.Admin -> AdminScreen(app, route.tab)
                             is Route.Pages -> PagesScreen(app, route.doc)
                             is Route.WordEdit -> WordEditScreen(app, route.doc)
+                            Route.Storage -> PhoneFilesScreen(app)
                             is Route.Tools -> ToolsScreen(app, route.doc)
                             Route.Settings -> SettingsScreen(app)
                         }
