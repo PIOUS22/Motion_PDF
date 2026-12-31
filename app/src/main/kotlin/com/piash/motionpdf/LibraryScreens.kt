@@ -454,15 +454,21 @@ fun LibraryScreen(app: AppState) {
             renameFolder(app, path, to)
         }
     }
-    if (removing.isNotEmpty()) Confirm(
-        "Delete folder?", "The folders inside it go too. Your files stay in Files.", "Delete", { removing = "" }
-    ) {
+    if (removing.isNotEmpty()) {
+        // kept here because the dialog clears "removing" before the delete runs
         val path = removing
-        docs.filter { it.folder == path || it.folder.startsWith("$path/") }.forEach { app.db.update("docs", it.id, "folder" to "") }
-        folders.filter { it == path || it.startsWith("$path/") }.forEach {
-            app.db.writableDatabase.execSQL("DELETE FROM folders WHERE name=?", arrayOf(it))
+        Confirm("Delete folder?", "The folders inside it go too. Your files stay in Files.", "Delete", { removing = "" }) {
+            // the next sync would bring a folder inside a linked one back
+            if (linkedFolders(app).any { path.startsWith("$it/") }) toast(context, "This folder follows the phone. Delete it on the phone")
+            else {
+                docs.filter { it.folder == path || it.folder.startsWith("$path/") }.forEach { app.db.update("docs", it.id, "folder" to "") }
+                folders.filter { it == path || it.startsWith("$path/") }.forEach {
+                    app.db.writableDatabase.execSQL("DELETE FROM folders WHERE name=?", arrayOf(it))
+                }
+                app.changed()
+                toast(context, "Folder deleted")
+            }
         }
-        app.changed()
     }
 }
 
