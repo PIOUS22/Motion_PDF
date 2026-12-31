@@ -24,7 +24,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
 
-private val languages = listOf("English" to "eng", "বাংলা" to "ben")
+// Auto reads Bangla and English together, so the person does not have to say what the page is in
+private val languages = listOf("Auto" to "ben+eng", "English" to "eng", "বাংলা" to "ben")
 
 private fun tessData(context: Context) = File(context.filesDir, "tess/tessdata").apply { mkdirs() }
 
@@ -93,7 +94,7 @@ private fun fontFiles(code: String): List<File> {
     fun first(vararg names: String) = names.firstNotNullOfOrNull { name -> all.firstOrNull { it.name.startsWith(name, true) } }
     val latin = first("Roboto-Regular", "Roboto", "DroidSans", "NotoSans-Regular")
     val bangla = first("NotoSansBengali-Regular", "NotoSansBengali", "NotoSerifBengali")
-    return listOfNotNull(if (code == "ben") bangla else latin, if (code == "ben") latin else bangla)
+    return if ("ben" in code) listOfNotNull(bangla, latin) else listOfNotNull(latin, bangla)
 }
 
 private fun picture(file: File, page: Int): Bitmap {
@@ -110,7 +111,7 @@ fun OcrScreen(app: AppState, id: Long) {
     val context = LocalContext.current
     val doc = remember { app.db.doc(id) } ?: return
     val file = remember { File(pdfDir(context), doc.file) }
-    var code by remember { mutableStateOf("eng") }
+    var code by remember { mutableStateOf("ben+eng") }
     var page by remember { mutableIntStateOf(0) }
     val found = remember { mutableStateMapOf<Int, List<OcrLine>>() }
     val edited = remember { mutableStateMapOf<Int, String>() }
@@ -134,7 +135,9 @@ fun OcrScreen(app: AppState, id: Long) {
 
     suspend fun fetch() {
         status = "Getting the language file…"
-        withContext(Dispatchers.IO) { download(context, code) { status = "Downloading language file, ${(it * 100).toInt()}%" } }
+        withContext(Dispatchers.IO) {
+            code.split("+").forEach { part -> download(context, part) { status = "Downloading language file, ${(it * 100).toInt()}%" } }
+        }
     }
 
     fun read() {
@@ -190,6 +193,7 @@ fun OcrScreen(app: AppState, id: Long) {
             found.clear()
             edited.clear()
         }
+        Muted("Auto reads Bangla and English together. Pick one language only if Auto makes mistakes.")
         preview?.let {
             Image(
                 it.asImageBitmap(), null,
