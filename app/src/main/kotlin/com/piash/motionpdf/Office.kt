@@ -106,7 +106,9 @@ fun readXlsx(file: File): List<Sheet> = ZipFile(file).use { zip ->
                 val at = c.attr("r").let { if (it.isEmpty()) cells.size else column(it) }
                 if (at > 200) return@cell
                 while (cells.size < at) cells.add("")
-                val raw = c.children().firstOrNull { it.localName == "v" }?.textContent.orEmpty()
+                // a formula typed here has no result until Excel works it out, so show the formula
+                val raw = c.children().firstOrNull { it.localName == "v" }?.textContent
+                    ?: c.children().firstOrNull { it.localName == "f" }?.textContent?.takeIf { it.isNotEmpty() }?.let { "=$it" }.orEmpty()
                 cells.add(
                     when (c.attr("t")) {
                         "s" -> strings.getOrElse(raw.toIntOrNull() ?: -1) { "" }

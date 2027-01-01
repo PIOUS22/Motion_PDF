@@ -12,6 +12,9 @@ object Lang {
 fun t(text: String): String = if (Lang.bangla) words[text] ?: text else text
 
 private val words = mapOf(
+    "New PDF file" to "নতুন পিডিএফ ফাইল",
+    "New Excel sheet" to "নতুন এক্সেল শিট",
+    "New presentation" to "নতুন প্রেজেন্টেশন",
     "Phone storage (file manager)" to "ফোন স্টোরেজ (ফাইল ম্যানেজার)",
     "Sync folders now" to "ফোল্ডার সিঙ্ক করুন",
     "Add folder" to "ফোল্ডার যোগ করুন",

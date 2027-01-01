@@ -84,6 +84,8 @@ fun ViewerScreen(app: AppState, id: Long) {
     }
     Screen(d.fileName, onBack = app::back, scroll = false, actions = {
         if (d.kind == Kind.Word) RoundButton(Icons.edit, "Edit") { app.go(Route.WordEdit(id)) }
+        if (d.kind == Kind.Excel) RoundButton(Icons.edit, "Edit") { app.go(Route.SheetEdit(id)) }
+        if (d.kind == Kind.Ppt) RoundButton(Icons.edit, "Edit") { app.go(Route.SlidesEdit(id)) }
         Box {
             RoundButton(Icons.more, "More") { menu = true }
             DropdownMenu(menu, { menu = false }) {
@@ -193,8 +195,6 @@ private fun ColumnScope.WordView(blocks: List<Block>) {
         )
     }
 }
-
-private fun columnName(index: Int): String = if (index < 26) "${'A' + index}" else columnName(index / 26 - 1) + columnName(index % 26)
 
 @Composable
 private fun ColumnScope.ExcelView(sheets: List<Sheet>) {

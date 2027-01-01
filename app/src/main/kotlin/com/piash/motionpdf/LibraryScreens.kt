@@ -107,16 +107,26 @@ fun rememberImport(app: AppState, folder: String = "", open: Boolean = false, ty
     return { picker.launch(types) }
 }
 
+private val documentKinds = listOf(Kind.Pdf, Kind.Word, Kind.Excel, Kind.Ppt)
+
+private fun typesOf(kind: Kind) = when (kind) {
+    Kind.Word -> arrayOf(mimeOf("docx"))
+    Kind.Excel -> arrayOf(mimeOf("xlsx"))
+    Kind.Ppt -> arrayOf(mimeOf("pptx"))
+    Kind.Pdf -> arrayOf("application/pdf")
+    else -> openable
+}
+
 @Composable
-private fun PickDoc(app: AppState, title: String, onDismiss: () -> Unit, onPick: (Doc) -> Unit) {
-    val docs = remember { app.db.docs().filter { it.kind == Kind.Pdf } }
-    val add = rememberImport(app, types = arrayOf("application/pdf"))
+private fun PickDoc(app: AppState, title: String, onDismiss: () -> Unit, kind: Kind = Kind.Pdf, onPick: (Doc) -> Unit) {
+    val docs = remember { app.db.docs().filter { it.kind == kind } }
+    val add = rememberImport(app, types = typesOf(kind))
     AlertDialog(
         onDismissRequest = onDismiss, title = { Text(t(title)) }, confirmButton = { TextButton({ onDismiss(); add() }) { Text(t("Add file")) } },
         dismissButton = { TextButton(onDismiss) { Text(t("Cancel")) } },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (docs.isEmpty()) Text(t("Add a PDF first."))
+                if (docs.isEmpty()) Text(t("Add a file of this type first."))
                 docs.forEach { d -> DocRow(app, d) { onDismiss(); onPick(d) } }
             }
         }
@@ -156,17 +166,17 @@ private fun Action(icon: ImageVector, label: String, modifier: Modifier, onClick
 fun AddButton(app: AppState, add: () -> Unit) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
-    var naming by remember { mutableStateOf(false) }
+    var naming by remember { mutableStateOf<Kind?>(null) }
     val addFolder = rememberFolderImport(app)
     Box {
         RoundButton(Icons.plus, "Add file") { open = true }
         DropdownMenu(open, { open = false }) {
             DropdownMenuItem({ Text(t("Add file")) }, { open = false; add() })
             DropdownMenuItem({ Text(t("Add folder")) }, { open = false; addFolder() })
-            DropdownMenuItem({ Text(t("New Word document")) }, { open = false; naming = true })
+            documentKinds.forEach { k -> DropdownMenuItem({ Text(t(newLabel(k))) }, { open = false; naming = k }) }
         }
     }
-    if (naming) Ask("New Word document", listOf("Name"), onDismiss = { naming = false }) { createWord(app, context, it[0]) }
+    naming?.let { NewFile(app, it) { naming = null } }
 }
 
 @Composable
@@ -177,6 +187,8 @@ fun HomeScreen(app: AppState) {
     var picking by remember { mutableStateOf("") }
     val add = rememberImport(app)
     val open = rememberImport(app, open = true)
+    var creating by remember { mutableStateOf<Kind?>(null) }
+    val openTyped = rememberImport(app, open = true, types = typesOf(filter))
     val hour = LocalTime.now().hour
     val greeting = if (hour < 12) "Good morning" else if (hour < 17) "Good afternoon" else "Good evening"
     val saved = app.prefs.getString("name", "").orEmpty()
@@ -223,13 +235,19 @@ fun HomeScreen(app: AppState) {
             Box(Modifier.weight(1f)) { Heading("All Documents") }
             TextButton({ app.tab(Route.Library) }) { Text(t("See all")) }
         }
+        if (filter != Kind.All) Primary(newLabel(filter), Modifier.fillMaxWidth()) { creating = filter }
         if (docs.isEmpty()) Panel {
             Empty("No documents yet", "Add a PDF, Word, Excel, PowerPoint or picture file.", "Add file", add)
         } else DocList(app, shown.take(6), "Nothing of this type yet") { held = it }
 
         Heading("Quick actions")
+        if (filter == Kind.Word || filter == Kind.Excel || filter == Kind.Ppt) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Action(Icons.file, "Open", Modifier.weight(1f), openTyped)
+            Action(Icons.edit, "Edit", Modifier.weight(1f)) { picking = "type" }
+            Action(Icons.rotate, "To PDF", Modifier.weight(1f)) { picking = "convert" }
+        } else {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Action(Icons.file, "Open PDF", Modifier.weight(1f), open)
+            Action(Icons.file, "Open PDF", Modifier.weight(1f), if (filter == Kind.Pdf) openTyped else open)
             Action(Icons.edit, "Edit PDF", Modifier.weight(1f)) { picking = "edit" }
             Action(Icons.scan, "Scan", Modifier.weight(1f)) { app.go(Route.Scan) }
         }
@@ -237,6 +255,7 @@ fun HomeScreen(app: AppState) {
             Action(Icons.rotate, "Convert", Modifier.weight(1f)) { app.go(Route.Convert()) }
             Action(Icons.pages, "Merge", Modifier.weight(1f)) { app.go(Route.Merge) }
             Action(Icons.scroll, "Compress", Modifier.weight(1f)) { picking = "compress" }
+        }
         }
         Heading("Categories")
         Panel {
@@ -255,10 +274,21 @@ fun HomeScreen(app: AppState) {
         Spacer(Modifier.height(8.dp))
     }
     held?.let { FileMenu(app, it, onHome = true) { held = null } }
+    creating?.let { NewFile(app, it) { creating = null } }
     if (picking.isNotEmpty()) {
         val what = picking
-        PickDoc(app, "Choose a PDF", { picking = "" }) {
-            app.go(if (what == "edit") Route.Reader(it.id) else Route.Tools(it.id))
+        val kind = if (what == "edit" || what == "compress") Kind.Pdf else filter
+        PickDoc(app, if (kind == Kind.Pdf) "Choose a PDF" else "Choose a file", { picking = "" }, kind) {
+            app.go(
+                when {
+                    what == "edit" -> Route.Reader(it.id)
+                    what == "compress" -> Route.Tools(it.id)
+                    what == "convert" -> Route.Convert(kind.name, it.id)
+                    kind == Kind.Word -> Route.WordEdit(it.id)
+                    kind == Kind.Excel -> Route.SheetEdit(it.id)
+                    else -> Route.SlidesEdit(it.id)
+                }
+            )
         }
     }
 }
@@ -280,7 +310,7 @@ fun LibraryScreen(app: AppState) {
     var removing by remember { mutableStateOf("") }
     var held by remember { mutableStateOf<Doc?>(null) }
     var menu by remember { mutableStateOf(false) }
-    var naming by remember { mutableStateOf(false) }
+    var naming by remember { mutableStateOf<Kind?>(null) }
     var busy by remember { mutableStateOf(false) }
     val docs = remember(app.version) { app.db.docs() }
     val folders = remember(app.version) { app.db.folders() }
@@ -310,14 +340,14 @@ fun LibraryScreen(app: AppState) {
                     DropdownMenuItem({ Text(t("Add file")) }, { menu = false; add() })
                     DropdownMenuItem({ Text(t("Add folder")) }, { menu = false; addFolder() })
                     DropdownMenuItem({ Text(t("Sync folders now")) }, { menu = false; app.activity.lifecycleScope.launch { syncFolders(app, say = true) } })
-                    DropdownMenuItem({ Text(t("New Word document")) }, { menu = false; naming = true })
+                    documentKinds.forEach { k -> DropdownMenuItem({ Text(t(newLabel(k))) }, { menu = false; naming = k }) }
                     DropdownMenuItem({ Text(t("Recent")) }, { menu = false; app.go(Route.Recent()) })
                     DropdownMenuItem({ Text(t("Search")) }, { menu = false; app.go(Route.Find) })
                 }
             }
         }
     ) {
-        if (naming) Ask("New Word document", listOf("Name"), onDismiss = { naming = false }) { createWord(app, context, it[0]) }
+        naming?.let { NewFile(app, it) { naming = null } }
         if (current.isEmpty() && !selecting) Primary("Phone storage (file manager)", Modifier.fillMaxWidth()) { app.go(Route.Storage) }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("Name", "Date", "Type", "Size").forEach {

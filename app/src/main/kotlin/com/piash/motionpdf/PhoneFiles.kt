@@ -17,10 +17,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -32,6 +36,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,7 +74,7 @@ private var jobFile by mutableStateOf("")
 private var stop = false
 private var changes by mutableIntStateOf(0)
 
-private fun run(app: AppState, title: String, done: String, work: (Step) -> Unit) {
+private fun run(app: AppState, title: String, done: String, after: () -> Unit = {}, work: (Step) -> Unit) {
     val context: Context = app.activity
     if (job != null) return toast(context, "Wait for the current job to finish")
     job = title
@@ -91,7 +96,10 @@ private fun run(app: AppState, title: String, done: String, work: (Step) -> Unit
         }
         job = null
         changes++
-        result.onSuccess { if (done.isNotEmpty()) toast(context, done) }
+        result.onSuccess {
+            if (done.isNotEmpty()) toast(context, done)
+            after()
+        }
             .onFailure { toast(context, if (it is Cancelled) "Cancelled" else it.message ?: "That did not work") }
     }
 }
@@ -259,7 +267,8 @@ private fun Details(context: Context, files: List<File>, onDismiss: () -> Unit) 
         }
     }
     AlertDialog(
-        onDismissRequest = onDismiss, title = { Text("Details") }, confirmButton = { TextButton(onDismiss) { Text("Close") } },
+        onDismissRequest = onDismiss,
+        title = { Text(if (files.size > 1) "Info" else if (files.first().isDirectory) "Folder info" else "File info") }, confirmButton = { TextButton(onDismiss) { Text("Close") } },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val one = files.singleOrNull()
@@ -273,6 +282,61 @@ private fun Details(context: Context, files: List<File>, onDismiss: () -> Unit) 
             }
         }
     )
+}
+
+/** Choosing where to copy or move to. action is the word on the button. */
+@Composable
+private fun PickFolder(
+    context: Context, start: File, drives: List<Pair<String, File>>, action: String, hidden: Boolean,
+    onDismiss: () -> Unit, onPick: (File) -> Unit
+) {
+    var at by remember { mutableStateOf(start) }
+    var naming by remember { mutableStateOf(false) }
+    var made by remember { mutableIntStateOf(0) }
+    val drive = drives.lastOrNull { at.path == it.second.path || at.path.startsWith(it.second.path + "/") } ?: drives.first()
+    val folders by produceState<List<File>?>(null, at, made) {
+        value = withContext(Dispatchers.IO) {
+            at.listFiles().orEmpty().filter { it.isDirectory && (hidden || !it.name.startsWith(".")) }.sortedBy { it.name.lowercase() }
+        }
+    }
+    fun up() {
+        if (at == drive.second) onDismiss() else at = at.parentFile ?: drive.second
+    }
+    Dialog(::up, DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
+            Column(Modifier.padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RoundButton(Icons.back, "Back", ::up)
+                    Text(
+                        if (at == drive.second) drive.first else at.name, Modifier.weight(1f).padding(horizontal = 10.dp),
+                        fontWeight = FontWeight.Bold, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    TextButton({ naming = true }) { Text("New folder") }
+                }
+                if (drives.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    drives.forEach { AssistChip({ at = it.second }, { Text(it.first) }) }
+                }
+                LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                    items(folders.orEmpty(), key = { it.path }) { f ->
+                        Row(Modifier.fillMaxWidth().clickable { at = f }.padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.folder, null, tint = MaterialTheme.colorScheme.primary)
+                            Text(f.name, Modifier.padding(start = 14.dp))
+                        }
+                    }
+                    if (folders?.isEmpty() == true) item { Muted("No folders inside this one", Modifier.padding(vertical = 14.dp)) }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onDismiss) { Text("Cancel") }
+                    Spacer(Modifier.weight(1f))
+                    Primary("$action here") { onPick(at) }
+                }
+            }
+        }
+    }
+    if (naming) Ask("New folder", listOf("Name"), onDismiss = { naming = false }) {
+        val name = goodName(it[0])
+        if (name == null || !File(at, name).mkdir()) toast(context, "Could not create that folder") else made++
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -335,6 +399,10 @@ fun PhoneFilesScreen(app: AppState) {
     var reading by remember { mutableStateOf<File?>(null) }
     var zipping by remember { mutableStateOf<List<File>>(emptyList()) }
     var unzipping by remember { mutableStateOf<File?>(null) }
+    var grid by remember { mutableStateOf(app.prefs.getBoolean("storageGrid", false)) }
+    var itemMenu by remember { mutableStateOf<File?>(null) }
+    var transfer by remember { mutableStateOf<Pair<List<File>, Boolean>?>(null) } // files, and whether they move
+    var erasing by remember { mutableStateOf<List<File>>(emptyList()) }
     var sort by remember { mutableStateOf(app.prefs.getString("storageSort", "Name")!!) }
     var reverse by remember { mutableStateOf(app.prefs.getBoolean("storageReverse", false)) }
     var hidden by remember { mutableStateOf(app.prefs.getBoolean("storageHidden", false)) }
@@ -403,6 +471,44 @@ fun PhoneFilesScreen(app: AppState) {
         }
     }
 
+    /** A folder cannot be handed to another app, so folders are zipped first. */
+    fun send(files: List<File>) {
+        if (files.none { it.isDirectory }) return share(context, files)
+        val out = File(context.cacheDir, "share")
+        val name = files.singleOrNull()?.name ?: "Files"
+        val target = File(out, "$name.zip")
+        run(app, "Preparing to share", "", after = { share(context, listOf(target)) }) { step ->
+            out.deleteRecursively()
+            out.mkdirs()
+            zip(files, target, step)
+        }
+    }
+
+    /** The three dot menu of one file or folder. */
+    @Composable
+    fun ItemMenu(f: File) {
+        Box {
+            IconButton({ itemMenu = f }) { Icon(Icons.more, "Options for ${f.name}") }
+            DropdownMenu(itemMenu == f, { itemMenu = null }) {
+                @Composable
+                fun choice(label: String, act: () -> Unit) = DropdownMenuItem({ Text(label) }, { itemMenu = null; act() })
+                choice("Select") { picked = setOf(f) }
+                choice("Share") { send(listOf(f)) }
+                if (f.isFile) choice("Open with…") { openWith(context, f) }
+                choice("Move to") { transfer = listOf(f) to true }
+                choice("Copy to") { transfer = listOf(f) to false }
+                choice("Rename") { renaming = f }
+                choice("Compress") { zipping = listOf(f) }
+                if (f.isFile && f.extension.equals("zip", true)) choice("Extract") { unzipping = f }
+                choice("Move to Trash") {
+                    run(app, "Moving to trash", "Moved to Trash") { trash(f, top) }
+                }
+                choice("Delete permanently") { erasing = listOf(f) }
+                choice(if (f.isDirectory) "Folder info" else "File info") { details = listOf(f) }
+            }
+        }
+    }
+
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(Modifier.padding(top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             RoundButton(Icons.back, "Back") {
@@ -424,6 +530,10 @@ fun PhoneFilesScreen(app: AppState) {
             if (picked.isNotEmpty()) TextButton({ picked = if (picked.size == shown?.size) emptySet() else shown.orEmpty().toSet() }) { Text("All") }
             else if (!inTrash) {
                 TextButton({ query = if (query == null) "" else null }) { Text("Search") }
+                TextButton({
+                    grid = !grid
+                    app.prefs.edit().putBoolean("storageGrid", grid).apply()
+                }) { Text(if (grid) "List" else "Grid") }
                 Box {
                     RoundButton(Icons.more, "More") { menu = true }
                     DropdownMenu(menu, { menu = false }) {
@@ -505,15 +615,19 @@ fun PhoneFilesScreen(app: AppState) {
                     run(app, "Deleting", "Deleted") { step -> deleteTree(item.slot, step) }
                 }
             }
-        } else {
-            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                items(shown.orEmpty(), key = { it.path }) { f ->
-                    val note by produceState("", f.path, changes) {
-                        value = withContext(Dispatchers.IO) {
-                            if (f.isDirectory) "${f.list()?.size ?: 0} items"
-                            else "${readable(context, f.length())} · ${dateOf(f.lastModified())}"
-                        }
+        } else Box(Modifier.weight(1f).fillMaxWidth()) {
+            @Composable
+            fun note(f: File): String {
+                val text by produceState("", f.path, changes) {
+                    value = withContext(Dispatchers.IO) {
+                        if (f.isDirectory) "${f.list()?.size ?: 0} items"
+                        else "${readable(context, f.length())} · ${dateOf(f.lastModified())}"
                     }
+                }
+                return text
+            }
+            if (!grid) LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
+                items(shown.orEmpty(), key = { it.path }) { f ->
                     Row(
                         Modifier.fillMaxWidth().combinedClickable(onClick = { tap(f) }, onLongClick = { picked = picked + f }).padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -522,13 +636,34 @@ fun PhoneFilesScreen(app: AppState) {
                         Thumbnail(f)
                         Column(Modifier.weight(1f).padding(start = 12.dp)) {
                             Text(f.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Muted(if (query.isNullOrBlank()) note else "$note · ${f.parentFile?.name}")
+                            val info = note(f)
+                            Muted(if (query.isNullOrBlank()) info else "$info · ${f.parentFile?.name}")
                         }
+                        if (picked.isEmpty()) ItemMenu(f)
                     }
                 }
-                if (shown == null && !unread) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                if (unread) item { Empty("Cannot open this folder", "Android does not let apps into some folders, such as Android/data.") }
-                if (shown?.isEmpty() == true) item { Empty(if (query == null) "This folder is empty" else "Nothing found", "") }
+            } else LazyVerticalGrid(GridCells.Adaptive(104.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
+                gridItems(shown.orEmpty(), key = { it.path }) { f ->
+                    Column(
+                        Modifier.combinedClickable(onClick = { tap(f) }, onLongClick = { picked = picked + f }).padding(4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Row(Modifier.fillMaxWidth().height(48.dp), horizontalArrangement = Arrangement.End) {
+                            if (picked.isEmpty()) ItemMenu(f) else Checkbox(f in picked, { tap(f) })
+                        }
+                        Thumbnail(f)
+                        Text(f.name, fontSize = 12.sp, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                        Muted(note(f))
+                    }
+                }
+            }
+            Column(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
+                if (shown == null && !unread) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (unread) Empty("Cannot open this folder", "Android does not let apps into some folders, such as Android/data.")
+                if (shown?.isEmpty() == true) Empty(if (query == null) "This folder is empty" else "Nothing found", "")
+            }
+            if (picked.isEmpty() && query == null) FloatingActionButton({ naming = "folder" }, Modifier.align(Alignment.BottomEnd).padding(bottom = 12.dp)) {
+                Text("+ Folder", Modifier.padding(horizontal = 14.dp), fontWeight = FontWeight.Bold)
             }
         }
 
@@ -536,11 +671,13 @@ fun PhoneFilesScreen(app: AppState) {
             TextButton({ clipboard = chosen; cutting = false; picked = emptySet() }) { Text("Copy") }
             TextButton({ clipboard = chosen; cutting = true; picked = emptySet() }) { Text("Cut") }
             TextButton({ deleting = true }) { Text("Delete") }
-            TextButton({ share(context, chosen) }, enabled = chosen.none { it.isDirectory }) { Text("Share") }
+            TextButton({ send(chosen) }) { Text("Share") }
             Box {
                 TextButton({ more = true }) { Text("More ⋮") }
                 DropdownMenu(more, { more = false }) {
                     val one = chosen.singleOrNull()
+                    DropdownMenuItem({ Text("Move to") }, { more = false; transfer = chosen to true })
+                    DropdownMenuItem({ Text("Copy to") }, { more = false; transfer = chosen to false })
                     if (one != null) DropdownMenuItem({ Text("Rename") }, { more = false; renaming = one })
                     if (one != null && one.isFile) DropdownMenuItem({ Text("Open with…") }, { more = false; openWith(context, one) })
                     DropdownMenuItem({ Text("Compress to ZIP") }, { more = false; zipping = chosen })
@@ -556,7 +693,7 @@ fun PhoneFilesScreen(app: AppState) {
                             }
                         })
                     }
-                    DropdownMenuItem({ Text("Details") }, { more = false; details = chosen })
+                    DropdownMenuItem({ Text("Info") }, { more = false; details = chosen })
                 }
             }
         }
@@ -633,6 +770,23 @@ fun PhoneFilesScreen(app: AppState) {
             }
         }
     )
+    transfer?.let { (files, move) ->
+        PickFolder(context, folder, drives, if (move) "Move" else "Copy", hidden, { transfer = null }) { to ->
+            transfer = null
+            picked = emptySet()
+            run(app, if (move) "Moving" else "Copying", if (move) "Moved" else "Copied") { step ->
+                files.filter { it.exists() }.forEach { if (move) moveInto(it, to, step) else copyInto(it, to, step) }
+            }
+        }
+    }
+    if (erasing.isNotEmpty()) {
+        // kept here because the dialog clears "erasing" before the delete runs
+        val files = erasing
+        val what = files.singleOrNull()?.name ?: "${files.size} items"
+        Confirm("Delete permanently?", "$what will be deleted from your phone. This cannot be undone.", "Delete", { erasing = emptyList() }) {
+            run(app, "Deleting", "Deleted") { step -> files.forEach { if (!deleteTree(it, step)) error("Could not delete ${it.name}") } }
+        }
+    }
     if (details.isNotEmpty()) Details(context, details) { details = emptyList() }
     reading?.let { TextFile(app, it) { reading = null } }
     if (zipping.isNotEmpty()) {
