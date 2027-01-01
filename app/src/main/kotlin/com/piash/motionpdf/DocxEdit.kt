@@ -128,15 +128,24 @@ private fun unescape(s: String) = Regex("&(#x[0-9a-fA-F]+|#\\d+|\\w+);").replace
 /** How a paragraph looks. size is in points, 0 for the document's own. */
 data class DocLook(
     val bold: Boolean = false, val italic: Boolean = false, val underline: Boolean = false,
-    val size: Int = 0, val align: String = "", val style: String = ""
+    val size: Int = 0, val align: String = "", val style: String = "",
+    val font: String = "", val color: String = "", val highlight: String = "", // color is RRGGBB, highlight a Word colour name
+    val list: String = "", val indent: Int = 0, // list is "bullet" or "number"; indent counts half inches
+    val line: Int = 0, val breakBefore: Boolean = false // line spacing in percent, 0 for the document's own
 )
+
+/** A note beside a paragraph. */
+data class DocComment(val id: Int, val text: String)
 
 sealed class DocPart {
     /** The XML this came from, or null for something new. */
     abstract val source: Xml?
 }
 
-data class DocPara(val text: String, val look: DocLook = DocLook(), override val source: Xml? = null) : DocPart()
+data class DocPara(
+    val text: String, val look: DocLook = DocLook(), override val source: Xml? = null,
+    val comments: List<DocComment> = emptyList()
+) : DocPart()
 data class DocCell(val text: String, val source: Xml? = null)
 data class DocRow(val cells: List<DocCell>, val source: Xml? = null)
 data class DocTable(val rows: List<DocRow>, override val source: Xml? = null) : DocPart()
@@ -173,16 +182,26 @@ private fun flag(run: Xml, name: String): Boolean {
     return e.value("val") !in listOf("0", "false", "none")
 }
 
-private fun lookOf(p: Xml): DocLook {
+/** lists tells which list numbers are bullets and which count. */
+private fun lookOf(p: Xml, lists: Map<String, String> = emptyMap()): DocLook {
     val pr = p.child("pPr")
     val written = pieces(p).filter { it.text.isNotBlank() }.map { it.run }
     val all = written.ifEmpty { runsOf(p) }
     fun every(name: String) = all.isNotEmpty() && all.all { flag(it, name) }
+    val first = all.firstOrNull()?.child("rPr")
+    val line = pr?.child("spacing")?.takeIf { it.value("lineRule").let { rule -> rule.isEmpty() || rule == "auto" } }?.value("line")?.toIntOrNull()
     return DocLook(
         every("b"), every("i"), every("u"),
-        (all.firstOrNull()?.child("rPr")?.child("sz")?.value("val")?.toIntOrNull() ?: 0) / 2,
+        (first?.child("sz")?.value("val")?.toIntOrNull() ?: 0) / 2,
         pr?.child("jc")?.value("val").orEmpty().let { if (it == "start") "left" else if (it == "end") "right" else it },
-        pr?.child("pStyle")?.value("val").orEmpty()
+        pr?.child("pStyle")?.value("val").orEmpty(),
+        first?.child("rFonts")?.value("ascii").orEmpty(),
+        first?.child("color")?.value("val").orEmpty().takeIf { it.length == 6 }.orEmpty(),
+        first?.child("highlight")?.value("val").orEmpty().takeIf { it != "none" }.orEmpty(),
+        pr?.child("numPr")?.child("numId")?.value("val")?.let { lists[it] }.orEmpty(),
+        (pr?.child("ind")?.let { it.value("left").ifEmpty { it.value("start") } }?.toIntOrNull() ?: 0) / 720,
+        line?.let { it * 100 / 240 } ?: 0,
+        pr?.child("pageBreakBefore")?.let { it.value("val") !in listOf("0", "false") } ?: false
     )
 }
 
@@ -217,13 +236,49 @@ private fun settings(node: Xml, tag: String): Xml {
     return Xml(tag).also { node.children.add(0, it) }
 }
 
-private fun dress(p: Xml, w: String, old: DocLook, new: DocLook) {
-    if (old.align != new.align || old.style != new.style) {
+/** Sets one attribute of an element and keeps its others. */
+private fun attribute(node: Xml, name: String, value: String) {
+    node.attributes = node.attributes.replace(Regex("\\s$name=([\"']).*?\\1"), "") + " $name=\"$value\""
+}
+
+private fun dress(p: Xml, w: String, old: DocLook, new: DocLook, numbers: Map<String, String> = emptyMap()) {
+    val sameParagraph = old.align == new.align && old.style == new.style && old.list == new.list &&
+        old.indent == new.indent && old.line == new.line && old.breakBefore == new.breakBefore
+    if (!sameParagraph) {
         val pr = settings(p, "${w}pPr")
         if (old.style != new.style) set(pr, w, paragraphOrder, "pStyle", new.style.ifEmpty { null }?.let { " ${w}val=\"${escape(it)}\"" })
         if (old.align != new.align) set(pr, w, paragraphOrder, "jc", new.align.ifEmpty { null }?.let { " ${w}val=\"$it\"" })
+        if (old.breakBefore != new.breakBefore) set(pr, w, paragraphOrder, "pageBreakBefore", if (new.breakBefore) "" else null)
+        if (old.list != new.list) {
+            set(pr, w, paragraphOrder, "numPr", numbers[new.list]?.let { "" })
+            numbers[new.list]?.let { number ->
+                val numPr = pr.child("numPr")!!
+                numPr.closed = false
+                numPr.children.add(Xml("${w}ilvl", " ${w}val=\"0\"").also { it.closed = true })
+                numPr.children.add(Xml("${w}numId", " ${w}val=\"$number\"").also { it.closed = true })
+            }
+        }
+        if (old.indent != new.indent) {
+            val ind = pr.child("ind")
+            if (ind == null) set(pr, w, paragraphOrder, "ind", " ${w}left=\"${new.indent * 720}\"")
+            else {
+                ind.attributes = ind.attributes.replace(Regex("\\s${w}start=([\"']).*?\\1"), "")
+                attribute(ind, "${w}left", "${new.indent * 720}")
+            }
+        }
+        if (old.line != new.line) {
+            val spacing = pr.child("spacing") ?: run {
+                set(pr, w, paragraphOrder, "spacing", "")
+                pr.child("spacing")!!
+            }
+            attribute(spacing, "${w}line", "${(if (new.line == 0) 100 else new.line) * 240 / 100}")
+            attribute(spacing, "${w}lineRule", "auto")
+        }
+        pr.closed = pr.children.isEmpty()
     }
-    if (old.copy(align = "", style = "") == new.copy(align = "", style = "")) return
+    val sameRuns = old.bold == new.bold && old.italic == new.italic && old.underline == new.underline && old.size == new.size &&
+        old.font == new.font && old.color == new.color && old.highlight == new.highlight
+    if (sameRuns) return
     runsOf(p).forEach { run ->
         val pr = settings(run, "${w}rPr")
         fun toggle(name: String, was: Boolean, now: Boolean, on: String, off: String) {
@@ -237,6 +292,12 @@ private fun dress(p: Xml, w: String, old: DocLook, new: DocLook) {
             set(pr, w, runOrder, "sz", half)
             set(pr, w, runOrder, "szCs", half)
         }
+        if (old.font != new.font) set(pr, w, runOrder, "rFonts", new.font.ifEmpty { null }?.let { escape(it) }?.let {
+            " ${w}ascii=\"$it\" ${w}hAnsi=\"$it\" ${w}cs=\"$it\""
+        })
+        if (old.color != new.color) set(pr, w, runOrder, "color", new.color.ifEmpty { null }?.let { " ${w}val=\"$it\"" })
+        if (old.highlight != new.highlight) set(pr, w, runOrder, "highlight", new.highlight.ifEmpty { null }?.let { " ${w}val=\"$it\"" })
+        pr.closed = pr.children.isEmpty()
     }
 }
 
@@ -324,12 +385,35 @@ private fun write(t: Xml, text: String) {
     t.children.add(Xml(null, raw = escape(text)))
 }
 
-private fun paragraph(part: DocPara, w: String): Xml {
+private fun paragraph(part: DocPara, w: String, lists: Map<String, String>, numbers: Map<String, String>): Xml {
     val p = part.source?.copy() ?: Xml("${w}p")
-    val old = part.source?.let(::lookOf) ?: DocLook()
+    val old = part.source?.let { lookOf(it, lists) } ?: DocLook()
     retype(p, w, part.text)
-    dress(p, w, old, part.look)
+    dress(p, w, old, part.look, numbers)
+    // comments that were not there before go around the whole paragraph
+    val had = part.source?.let(::commentIds).orEmpty()
+    part.comments.filter { it.id !in had }.forEach { comment ->
+        p.closed = false
+        val at = p.children.indexOfFirst { it.name == "pPr" } + 1
+        p.children.add(at, Xml("${w}commentRangeStart", " ${w}id=\"${comment.id}\"").also { it.closed = true })
+        p.children.add(Xml("${w}commentRangeEnd", " ${w}id=\"${comment.id}\"").also { it.closed = true })
+        val run = Xml("${w}r")
+        run.children.add(Xml("${w}commentReference", " ${w}id=\"${comment.id}\"").also { it.closed = true })
+        p.children.add(run)
+    }
     return p
+}
+
+private fun commentIds(node: Xml): List<Int> = node.children.flatMap {
+    (if (it.name == "commentReference") listOfNotNull(it.value("id").toIntOrNull()) else emptyList()) + commentIds(it)
+}
+
+/** Takes the marks of deleted comments out of the document. */
+private fun unmark(node: Xml, gone: Set<Int>) {
+    node.children.removeAll {
+        (it.name == "commentRangeStart" || it.name == "commentRangeEnd" || it.name == "commentReference") && it.value("id").toIntOrNull() in gone
+    }
+    node.children.forEach { unmark(it, gone) }
 }
 
 private fun cellText(cell: Xml) = cell.elements().filter { it.name == "p" }.joinToString("\n") { textOf(it) }
@@ -390,16 +474,32 @@ private fun tableXml(part: DocTable, w: String): Xml {
 }
 
 /** An open Word file. parts are its paragraphs and tables, in order. */
-class WordFile private constructor(private val file: File, private val tree: Xml, private val w: String, val parts: List<DocPart>) {
+class WordFile private constructor(
+    private val file: File, private val tree: Xml, private val w: String, val parts: List<DocPart>,
+    /** The other files of the document that may need adding to, as they were when it was opened. */
+    private val extras: Map<String, String>, private val lists: Map<String, String>
+) {
     private val body get() = tree.elements().first().child("body")!!
+
+    /** A number no comment of this file uses. */
+    val nextComment: Int
+        get() = (Regex("w:id=\"(\\d+)\"").findAll(extras[COMMENTS].orEmpty()).map { it.groupValues[1].toInt() }.maxOrNull() ?: -1) + 1
 
     /** Writes the document with these parts to target. Everything else is copied as it was. */
     fun save(parts: List<DocPart>, target: File) {
+        val changed = mutableMapOf<String, String>()
+        val numbers = numbering(parts, changed)
+        val before = this.parts.filterIsInstance<DocPara>().flatMap { it.comments }.map { it.id }.toSet()
+        val now = parts.filterIsInstance<DocPara>().flatMap { it.comments }
+        val gone = before - now.map { it.id }.toSet()
+        comments(now.filter { it.id !in before }, gone, changed)
         val kept = parts.map { part ->
             when (part) {
                 is DocPara -> {
                     val source = part.source
-                    if (source != null && textOf(source) == part.text && lookOf(source) == part.look) source else paragraph(part, w)
+                    val same = source != null && textOf(source) == part.text && lookOf(source, lists) == part.look &&
+                        part.comments.all { it.id in commentIds(source) }
+                    if (same) source!! else paragraph(part, w, lists, numbers)
                 }
                 is DocTable -> {
                     val source = part.source
@@ -431,13 +531,23 @@ class WordFile private constructor(private val file: File, private val tree: Xml
         newBody.children.clear()
         newBody.children.addAll(result)
         newBody.closed = false
+        if (gone.isNotEmpty()) unmark(newBody, gone)
+        changed["word/document.xml"] = whole.toString()
         val temp = File(target.path + ".tmp")
         ZipFile(file).use { zip ->
             ZipOutputStream(temp.outputStream()).use { out ->
-                zip.entries().asSequence().forEach { entry ->
+                zip.entries().asSequence().filter { it.name !in changed }.forEach { entry ->
+                    // an earlier save in this session may have added this, and it is not wanted any more
+                    if ((entry.name == COMMENTS || entry.name == NUMBERING) && entry.name !in extras) return@forEach
                     out.putNextEntry(ZipEntry(entry.name))
-                    if (entry.name == "word/document.xml") out.write(whole.toString().toByteArray())
-                    else zip.getInputStream(entry).use { it.copyTo(out) }
+                    // as opened, in case an earlier save changed it
+                    val original = extras[entry.name]
+                    if (original != null) out.write(original.toByteArray()) else zip.getInputStream(entry).use { it.copyTo(out) }
+                    out.closeEntry()
+                }
+                changed.forEach { (name, xml) ->
+                    out.putNextEntry(ZipEntry(name))
+                    out.write(xml.toByteArray())
                     out.closeEntry()
                 }
             }
@@ -448,7 +558,79 @@ class WordFile private constructor(private val file: File, private val tree: Xml
         }
     }
 
+    /** Adds the part to the list of types and the document's links, if it is new. */
+    private fun declare(name: String, type: String, relation: String, changed: MutableMap<String, String>) {
+        if (name in extras) return
+        val types = changed[TYPES] ?: extras.getValue(TYPES)
+        changed[TYPES] = types.replace(
+            "</Types>",
+            "<Override PartName=\"/$name\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.$type+xml\"/></Types>"
+        )
+        var rels = changed[RELS] ?: extras[RELS]
+            ?: "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>"
+        rels = rels.replace(Regex("<Relationships([^>]*)/>"), "<Relationships$1></Relationships>")
+        var n = 1
+        while (rels.contains("\"rId$n\"")) n++
+        changed[RELS] = rels.replace(
+            "</Relationships>",
+            "<Relationship Id=\"rId$n\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/$relation\" " +
+                "Target=\"${name.removePrefix("word/")}\"/></Relationships>"
+        )
+    }
+
+    private fun blank(root: String) =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:$root xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"></w:$root>"
+
+    /** Which list number to use for bullets and for counting, adding our own lists if needed. */
+    private fun numbering(parts: List<DocPart>, changed: MutableMap<String, String>): Map<String, String> {
+        val wanted = parts.filterIsInstance<DocPara>().map { it.look.list }.filter { it.isNotEmpty() }.toSet()
+        val have = wanted.associateWith { kind -> lists.entries.firstOrNull { it.value == kind }?.key }
+        val numbers = mutableMapOf<String, String>()
+        have.forEach { (kind, number) -> if (number != null) numbers[kind] = number }
+        val missing = have.filterValues { it == null }.keys
+        if (missing.isEmpty()) return numbers
+        var xml = (extras[NUMBERING] ?: blank("numbering")).replace(Regex("<w:numbering([^>]*)/>"), "<w:numbering$1></w:numbering>")
+        fun highest(name: String) = Regex("w:$name=\"(\\d+)\"").findAll(xml).map { it.groupValues[1].toInt() }.maxOrNull() ?: 0
+        missing.forEach { kind ->
+            val shape = highest("abstractNumId") + 1
+            val number = highest("numId") + 1
+            val level = if (kind == "bullet") "<w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"\u2022\"/>"
+            else "<w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"%1.\"/>"
+            val abstract = "<w:abstractNum w:abstractNumId=\"$shape\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/>$level" +
+                "<w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr></w:lvl></w:abstractNum>"
+            // Word wants every abstractNum before the first num
+            val first = Regex("<w:num[ >]").find(xml)?.range?.first ?: xml.lastIndexOf("</w:numbering>")
+            xml = xml.substring(0, first) + abstract + xml.substring(first)
+            xml = xml.replace("</w:numbering>", "<w:num w:numId=\"$number\"><w:abstractNumId w:val=\"$shape\"/></w:num></w:numbering>")
+            numbers[kind] = "$number"
+        }
+        changed[NUMBERING] = xml
+        declare(NUMBERING, "numbering", "numbering", changed)
+        return numbers
+    }
+
+    private fun comments(added: List<DocComment>, gone: Set<Int>, changed: MutableMap<String, String>) {
+        if (added.isEmpty() && gone.isEmpty()) return
+        var xml = (extras[COMMENTS] ?: blank("comments")).replace(Regex("<w:comments([^>]*)/>"), "<w:comments$1></w:comments>")
+        gone.forEach { id -> xml = xml.replace(Regex("<w:comment\\b[^>]*\\sw:id=\"$id\"[^>]*>.*?</w:comment>", RegexOption.DOT_MATCHES_ALL), "") }
+        val made = added.joinToString("") { comment ->
+            "<w:comment w:id=\"${comment.id}\" w:author=\"Me\" w:initials=\"Me\">" + comment.text.split("\n").joinToString("") {
+                "<w:p><w:r><w:t xml:space=\"preserve\">${escape(it)}</w:t></w:r></w:p>"
+            } + "</w:comment>"
+        }
+        changed[COMMENTS] = xml.replace("</w:comments>", "$made</w:comments>")
+        declare(COMMENTS, "comments", "comments", changed)
+    }
+
     companion object {
+        private const val TYPES = "[Content_Types].xml"
+        private const val RELS = "word/_rels/document.xml.rels"
+        private const val COMMENTS = "word/comments.xml"
+        private const val NUMBERING = "word/numbering.xml"
+
+        private fun find(node: Xml, name: String): List<Xml> =
+            node.children.flatMap { (if (it.name == name) listOf(it) else emptyList()) + find(it, name) }
+
         private fun tableOf(node: Xml) = DocTable(
             node.elements().filter { it.name == "tr" }.map { tr ->
                 DocRow(tr.elements().filter { it.name == "tc" }.map { DocCell(cellText(it), it) }, tr)
@@ -465,14 +647,36 @@ class WordFile private constructor(private val file: File, private val tree: Xml
             val root = requireNotNull(tree.elements().firstOrNull()) { "This is not a Word file" }
             val w = if (root.tag!!.contains(':')) root.tag.substringBefore(':') + ":" else ""
             val body = requireNotNull(root.child("body")) { "This is not a Word file" }
+            val extras = ZipFile(file).use { zip ->
+                listOf(TYPES, RELS, COMMENTS, NUMBERING).mapNotNull { name ->
+                    zip.getEntry(name)?.let { e ->
+                        require(e.size < 8_000_000) { "This file is too large to edit" }
+                        name to zip.getInputStream(e).use { it.readBytes() }.toString(Charsets.UTF_8)
+                    }
+                }.toMap()
+            }
+            val numbering = extras[NUMBERING]?.let { parseXml(it.removePrefix("\uFEFF")) }
+            val shapes = numbering?.let { n ->
+                find(n, "abstractNum").associate { a -> a.value("abstractNumId") to find(a, "numFmt").firstOrNull()?.value("val") }
+            }.orEmpty()
+            val lists = numbering?.let { n ->
+                find(n, "num").associate {
+                    it.value("numId") to if (shapes[it.child("abstractNumId")?.value("val")] == "bullet") "bullet" else "number"
+                }
+            }.orEmpty()
+            val notes = extras[COMMENTS]?.let { x ->
+                find(parseXml(x.removePrefix("\uFEFF")), "comment").associate {
+                    (it.value("id").toIntOrNull() ?: -1) to find(it, "p").joinToString("\n") { p -> textOf(p) }
+                }
+            }.orEmpty()
             val parts = body.elements().mapNotNull {
                 when (it.name) {
-                    "p" -> DocPara(textOf(it), lookOf(it), it)
+                    "p" -> DocPara(textOf(it), lookOf(it, lists), it, commentIds(it).mapNotNull { id -> notes[id]?.let { text -> DocComment(id, text) } })
                     "tbl" -> tableOf(it).takeIf { t -> t.rows.isNotEmpty() }
                     else -> null
                 }
             }
-            return WordFile(file, tree, w, parts)
+            return WordFile(file, tree, w, parts, extras, lists)
         }
     }
 }

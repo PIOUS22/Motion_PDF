@@ -115,6 +115,8 @@ Inter font by The Inter Project Authors, SIL Open Font License 1.1.
   Press and hold the folder to stop syncing.
 - **New files**: pick PDF, Word, Excel or PPT on Home to get its New button and quick actions. Excel cells and
   PowerPoint text boxes can be edited; formulas are calculated by Excel, not by the app.
+- **Word editor**: pages on screen, Text, Paragraph and Insert panels, undo and redo, comments, bullets, numbering,
+  colours and highlight. It saves by itself. Page breaks on screen are estimates.
 - **Phone storage** (Files tab): file manager for the phone and memory card. Needs "All files access".
   Copy, cut, paste, rename, delete (Trash with restore, or forever), new folder or text file, search, sort, hidden
   files, favorites, details, share, open with, ZIP and extract, list or grid view, and a menu on every item with

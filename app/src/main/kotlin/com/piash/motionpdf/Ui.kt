@@ -154,6 +154,8 @@ object Icons {
     val image = icon("M4 5 H20 V19 H4 Z M4 16 L9 11 L14 16 L17 13 L20 16 M15 8.500 H15.1")
     val close = icon("M6 6 L18 18 M18 6 L6 18")
     val arrow = icon("M5 19 L19 5 M10 5 H19 V14")
+    val comment = icon("M4 5 H20 V17 H10 L5 21 V17 H4 Z")
+    val share = icon("M12 15 V4 M8 8 L12 4 L16 8 M7 11 H5 V20 H19 V11 H17")
     val redo = icon("M15 6 L20 11 L15 16 M20 11 H10 C2 11 2 20 10 20")
 }
 
